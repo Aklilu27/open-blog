@@ -7,6 +7,8 @@ type Row = {
   tokens: number
   cost: number
   speedup: number
+  benefit: number
+  marginalCost: number
   marginal: number
   improves: boolean
 }
@@ -25,8 +27,18 @@ export function DraftLength() {
       expectedTokens += Math.pow(alpha, k)
       const cost = 1 + k * incrementalCost
       const speedup = expectedTokens / cost
-      const marginal = Math.pow(alpha, k) / incrementalCost
-      result.push({ k, tokens: expectedTokens, cost, speedup, marginal, improves: marginal > previousSpeedup })
+      const benefit = Math.pow(alpha, k)
+      const marginal = benefit / incrementalCost
+      result.push({
+        k,
+        tokens: expectedTokens,
+        cost,
+        speedup,
+        benefit,
+        marginalCost: incrementalCost,
+        marginal,
+        improves: marginal > previousSpeedup,
+      })
       previousSpeedup = speedup
     }
     return result
@@ -101,16 +113,74 @@ export function DraftLength() {
         </div>
       </div>
 
+      {/* Marginal anatomy at the optimum */}
+      <div className="mb-5 rounded-lg border border-amber-200 bg-amber-50/60 p-3 dark:border-amber-900/40 dark:bg-amber-950/20">
+        <div className="mb-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400">
+          Marginal anatomy at the optimum
+        </div>
+        <div className="space-y-1 text-xs leading-relaxed text-ink-600 dark:text-ink-300">
+          <p>
+            Adding position K = {best.k} gains ΔN = α<sup>{best.k}</sup> = {best.benefit.toFixed(3)} expected tokens at
+            marginal cost ΔD = c + β = {best.marginalCost.toFixed(2)} target-step units.
+          </p>
+          <div className="space-y-1.5 pt-1">
+            <div>
+              <div className="mb-0.5 flex justify-between font-mono">
+                <span>marginal ΔN/ΔD</span>
+                <span>{best.marginal.toFixed(3)}</span>
+              </div>
+              <div className="h-2.5 overflow-hidden rounded bg-ink-100 dark:bg-ink-800">
+                <div className="h-full rounded bg-teal-500" style={{ width: '100%' }} />
+              </div>
+            </div>
+            <div>
+              <div className="mb-0.5 flex justify-between font-mono">
+                <span>previous average S<sub>K−1</sub></span>
+                <span>{speedupBeforeBest.toFixed(2)}×</span>
+              </div>
+              <div className="h-2.5 overflow-hidden rounded bg-ink-100 dark:bg-ink-800">
+                <div
+                  className="h-full rounded bg-amber-500"
+                  style={{ width: `${Math.min(100, (speedupBeforeBest / Math.max(best.marginal, 1e-9)) * 100)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+          <p className="pt-1">
+            {best.marginal > speedupBeforeBest ? (
+              <>
+                The marginal {best.marginal.toFixed(3)} beats the previous average S<sub>{best.k - 1}</sub> ={' '}
+                {speedupBeforeBest.toFixed(2)}×, so the average rises to {best.speedup.toFixed(2)}×.
+              </>
+            ) : (
+              <>
+                The marginal {best.marginal.toFixed(3)} falls short of the previous average{' '}
+                {speedupBeforeBest.toFixed(2)}×, so no draft position improves on the baseline.
+              </>
+            )}
+            {firstDecline && firstDecline.k === best.k + 1 ? (
+              <>
+                {' '}
+                One position later (K = {firstDecline.k}) the marginal drops to {firstDecline.marginal.toFixed(3)} and
+                the average begins to fall.
+              </>
+            ) : null}
+          </p>
+        </div>
+      </div>
+
       {/* Modeled speedup per draft length */}
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[560px] text-xs font-mono">
+        <table className="w-full min-w-[680px] text-xs font-mono">
           <thead>
             <tr className="border-b border-ink-100 text-left text-ink-400 dark:border-ink-800 dark:text-ink-500">
               <th className="py-2 pr-2 font-medium">K</th>
               <th className="py-2 pr-2 font-medium">N_K tokens</th>
               <th className="py-2 pr-2 font-medium">D_K cost</th>
               <th className="py-2 pr-2 font-medium">S_K speedup</th>
-              <th className="py-2 pr-2 font-medium">α^K/(c+β)</th>
+              <th className="py-2 pr-2 font-medium">ΔN = α^K</th>
+              <th className="py-2 pr-2 font-medium">ΔD = c+β</th>
+              <th className="py-2 pr-2 font-medium">ΔN/ΔD</th>
               <th className="py-2 font-medium">Marginal test vs S_K−1</th>
             </tr>
           </thead>
@@ -129,6 +199,8 @@ export function DraftLength() {
                   <td className="py-1.5 pr-2 text-ink-600 dark:text-ink-300">{row.tokens.toFixed(3)}</td>
                   <td className="py-1.5 pr-2 text-ink-600 dark:text-ink-300">{row.cost.toFixed(2)}</td>
                   <td className="py-1.5 pr-2 font-semibold text-ink-800 dark:text-ink-100">{row.speedup.toFixed(2)}×</td>
+                  <td className="py-1.5 pr-2 text-ink-600 dark:text-ink-300">{row.benefit.toFixed(3)}</td>
+                  <td className="py-1.5 pr-2 text-ink-600 dark:text-ink-300">{row.marginalCost.toFixed(2)}</td>
                   <td className="py-1.5 pr-2 text-ink-600 dark:text-ink-300">{row.marginal.toFixed(3)}</td>
                   <td className={`py-1.5 ${row.improves ? 'text-teal-600 dark:text-teal-400' : 'text-violet-600 dark:text-violet-400'}`}>
                     {row.improves ? 'add K' : 'stop'}
@@ -166,7 +238,7 @@ export function DraftLength() {
       </div>
 
       {/* Speedup curve */}
-      <svg viewBox="0 0 340 170" className="mt-4 w-full" role="img" aria-label="Modeled speedup versus draft length: the curve peaks once, at the amber point">
+      <svg viewBox="0 0 340 170" className="mt-4 w-full" role="img" aria-label="Modeled speedup versus draft length: the curve peaks once, at the amber optimum marked K*">
         {(() => {
           const maxY = Math.max(...rows.map((r) => r.speedup)) * 1.1
           const xFor = (k: number) => 30 + ((k - 1) / 15) * 290
@@ -186,6 +258,26 @@ export function DraftLength() {
                 />
               ))}
               <polyline points={points} fill="none" stroke="#0f766e" strokeWidth={1.5} />
+              <line x1={xFor(best.k)} y1={150} x2={xFor(best.k)} y2={20} stroke="#f59e0b" strokeDasharray="4 3" strokeWidth={1} />
+              <text x={xFor(best.k)} y={14} textAnchor="middle" fontSize={9} fontWeight={600} fill="#f59e0b">
+                K* = {best.k}
+              </text>
+              {firstDecline ? (
+                <>
+                  <line
+                    x1={xFor(firstDecline.k)}
+                    y1={150}
+                    x2={xFor(firstDecline.k)}
+                    y2={20}
+                    stroke="#8b5cf6"
+                    strokeDasharray="4 3"
+                    strokeWidth={1}
+                  />
+                  <text x={xFor(firstDecline.k)} y={163} textAnchor="middle" fontSize={9} fill="#8b5cf6">
+                    K = {firstDecline.k}
+                  </text>
+                </>
+              ) : null}
               <text x={320} y={163} textAnchor="end" fontSize={9} fill="currentColor" opacity={0.5}>
                 draft length K
               </text>

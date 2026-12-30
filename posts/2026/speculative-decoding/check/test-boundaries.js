@@ -102,7 +102,7 @@ function check(name, actual, expected, tol = 0.002) {
   const { container } = render(React.createElement(Mixture))
   // K=1 makes N(alpha) = 1 + alpha linear -> gap must be +0.000 at ANY spread
   setRange(container, 'Draft length, tokens', 1)
-  setRange(container, 'Acceptance-rate spread around the mean, probability', 0.19)
+  setRange(container, 'Acceptance gap between classes, probability', 0.38)
   let text = container.textContent
   assert.ok(text.includes('+0.000'), 'gap +0.000 at K=1 (linear N)')
   // speedup check: mean N = 1.8, mix = (1.99+1.61)/2 = 1.8, cost = 1 + 1*0.05 = 1.05
@@ -114,7 +114,7 @@ function check(name, actual, expected, tol = 0.002) {
 
   // max spread, max K, max cost
   setRange(container, 'Draft length, tokens', 16)
-  setRange(container, 'Acceptance-rate spread around the mean, probability', 0.19)
+  setRange(container, 'Acceptance gap between classes, probability', 0.38)
   setRange(container, 'Incremental draft and verification cost, target-step units per token', 0.3)
   text = container.textContent
   const gap = (N(0.99, 16) + N(0.61, 16)) / 2 - N(0.8, 16)
@@ -130,7 +130,7 @@ function check(name, actual, expected, tol = 0.002) {
   assert.ok(text.includes(`+${biasPct.toFixed(1)}%`), `planner bias +${biasPct.toFixed(1)}% shown at extremes`)
 
   // min spread -> zero gap at K=16 too
-  setRange(container, 'Acceptance-rate spread around the mean, probability', 0)
+  setRange(container, 'Acceptance gap between classes, probability', 0)
   text = container.textContent
   assert.ok(text.includes('+0.000'), 'gap +0.000 at spread 0')
   console.log('PASS Mixture boundaries')
@@ -140,17 +140,19 @@ function check(name, actual, expected, tol = 0.002) {
 // ---------- Roofline: extremes ----------
 {
   const { container } = render(React.createElement(Roofline))
-  // B=64, K=8, 70B, H100: verification crosses the ridge -> ratio 1.95, beta > 0
+  // B=64, K=8, short context: verification crosses the ridge -> ratio 1.81, beta > 0
+  fireEvent.change(container.querySelector('select[aria-label="Context length"]'), { target: { value: '512' } })
   setRange(container, 'Batch size, sequences', 64)
   setRange(container, 'Draft length, tokens', 8)
   let text = container.textContent
-  assert.ok(text.includes('1.95'), 'verify ratio 1.95 at B=64, K=8')
-  assert.ok(text.includes('β > 0'), 'beta>0 note at B=64, K=8')
-  // back to batch 1, K=1: bandwidth-bound, beta ~ 0 again
+  assert.ok(text.includes('1.81'), 'verify ratio 1.81 at B=64, K=8, L=512')
+  assert.ok(text.includes('β > 0'), 'beta>0 note at B=64, K=8, L=512')
+  // back to defaults: bandwidth-bound, beta ~ 0 again
+  fireEvent.change(container.querySelector('select[aria-label="Context length"]'), { target: { value: '4096' } })
   setRange(container, 'Batch size, sequences', 1)
   setRange(container, 'Draft length, tokens', 1)
   text = container.textContent
-  assert.ok(text.includes('41.8'), 'decode 41.8 ms at batch 1')
+  assert.ok(text.includes('5.3'), 'decode 5.3 ms at batch 1')
   assert.ok(text.includes('β ≈ 0'), 'beta~0 note restored at batch 1')
   console.log('PASS Roofline boundaries')
   cleanup()

@@ -187,7 +187,7 @@ Take $\alpha = 0.8$, $c = 0.05$, $\beta = 0$, so $D_K = 1 + 0.05K$.
 
 ## 5. Why one average acceptance rate can mislead
 
-Acceptance varies across prompts, positions, and request types. Consider a workload with two equally common classes — easy rounds with acceptance $\alpha_h$ and hard rounds with $\alpha_l$ — where each round stays in its class and both classes pay the same cost.
+Acceptance varies across prompts, positions, and request types. Consider a workload split between two classes — an easy-request share $w$ with acceptance $\alpha_h$ and a hard share $1 - w$ with acceptance $\alpha_l$ — where each round stays in its class and both classes pay the same cost. The mean acceptance is pinned at $\bar\alpha = w\alpha_h + (1-w)\alpha_l$; the *composition* is adjustable (10%–90% in the interactive below).
 
 For $K \ge 2$, the function
 
@@ -209,19 +209,19 @@ $$
 
 with strict inequality when $\alpha$ actually varies. Planning with the mean acceptance **underestimates** expected tokens per round, and the gap grows with $K$: each additional $\alpha^i$ term widens the convexity.
 
-Concretely, let half the rounds have $\alpha = 0.95$ and half have $\alpha = 0.65$, with $K = 8$. The mean acceptance is $0.80$. The mean-only estimate is $N_8(0.80) \approx 4.3289$ tokens per round, while averaging the two class-specific expectations gives $\tfrac12\big(N_8(0.95) + N_8(0.65)\big) \approx 5.0965$. With $c = 0.05$, $\beta = 0$, the corresponding modeled speedups are $3.09\times$ versus $3.64\times$ — a 18% difference in predicted throughput from the same mean $\alpha$.
+Concretely, let half the rounds have $\alpha = 0.95$ and half have $\alpha = 0.65$, with $K = 8$. The mean acceptance is $0.80$. The mean-only estimate is $N_8(0.80) \approx 4.3289$ tokens per round, while averaging the two class-specific expectations gives $\tfrac12\big(N_8(0.95) + N_8(0.65)\big) \approx 5.0965$. With $c = 0.05$, $\beta = 0$, the corresponding modeled speedups are $3.09\times$ versus $3.64\times$ — an 18% difference in predicted throughput from the same mean $\alpha$. The gap also depends on composition. Writing $\alpha_h = \bar\alpha + g(1-w)$ and $\alpha_l = \bar\alpha - g\,w$, the leading term of the gap is $\tfrac12 N_K''(\bar\alpha)\, g^2\, w(1-w)$: zero for a one-class workload ($w = 0$ or $1$), largest for a balanced mix. Move both sliders in Figure 3 to see the two effects.
 
 The conclusion is deliberately limited: the inequality concerns expected tokens under the stated mixture model. It does not by itself predict real throughput, because easy and hard requests may differ in draft cost, verification cost, sequence length, or scheduling behavior.
 
 <Mixture />
 
-*Figure 3. The same mean acceptance hides different workload-level expected token counts. The displayed speedups use the same simplified cost model for both groups; log acceptance by request class, not one global number.*
+*Figure 3. The same mean acceptance hides different workload-level expected token counts: slide the easy-request share (10%–90%) and the class gap. The displayed speedups use the same simplified cost model for both groups; log acceptance by request class, not one global number.*
 
 ## 6. Connect the algorithm to the GPU bottleneck
 
 Speculative decoding reduces the number of serial target decoding steps by turning several future-token evaluations into one parallel verification pass. Whether that helps depends on *why* single-token decode was slow in the first place.
 
-**Memory-bound decode.** A decode step for a $P$-parameter model performs roughly $2P$ FLOPs per token but must stream roughly $2P$ bytes of weights (fp16) from HBM per token — for one token, arithmetic intensity is about 1 FLOP/byte. An H100 SXM5 has ~989 TFLOP/s of fp16 compute and ~3.35 TB/s of bandwidth, so its roofline ridge sits at $989 / 3.35 \approx 295$ FLOP/byte. Batch $B$ decode lands at intensity $\approx B$: a batch-1 decode sits roughly $295\times$ below the ridge. The GPU is bandwidth-starved, and most of its compute sits idle.
+**Memory-bound decode.** A decode step for a $P$-parameter model performs roughly $2P$ FLOPs per token but must stream roughly $2P$ bytes of weights (fp16) from HBM per token — for one token, arithmetic intensity is about 1 FLOP/byte. An H100 SXM5 has ~989 TFLOP/s of fp16 compute and ~3.35 TB/s of bandwidth, so its roofline ridge sits at $989 / 3.35 \approx 295$ FLOP/byte. Batch $B$ decode lands at intensity $\approx B$: a batch-1 decode sits roughly $295\times$ below the ridge. The GPU is bandwidth-starved, and most of its compute sits idle. Long context tilts the balance further: the KV cache is re-read on every decode step, so the effective intensity drops below $B$ as context grows — the interactive below adds this term.
 
 **Verification is a small prefill.** Verifying $K + 1$ positions streams the same weights once but performs $(K+1)\times$ the FLOPs, moving intensity to roughly $B\,(K+1)$ — the mechanism by which speculation trades spare compute for saved serial steps. Chen et al. document the mechanism in their conditional-scoring analysis: at small $K$ the linear layers stay memory-bound, the KV cache dominates attention's bandwidth and does not grow with $K$, and the all-reduces remain latency-bound — so a $K+1$-position scoring pass costs roughly one decode step. The saving is real only where spare compute exists: in latency-bound, low-batch serving. In high-throughput serving with large continuous batches, the target decode is already near the compute-bound side, the "spare" compute is already committed, and drafting competes with it — speculation can *reduce* total throughput there.
 
@@ -235,23 +235,29 @@ is a useful *vocabulary* for this trade-off — not a complete latency model. It
 
 <Roofline />
 
-*Figure 4. The roofline of the selected GPU with the decode and verification operating points for the chosen model, batch size, and draft length; drag the crosshair to probe any intensity. At batch 1 the 70B decode point sits ≈295× left of the H100 ridge and runs at ≈0.3% of fp16 peak — decode is bandwidth-bound, which is why speculative decoding's real currency is memory traffic: the draft's per-token weight bytes become the $c$ of Section 4, and one verification pass re-reads the same weights once for all $K+1$ positions ($\beta \approx 0$).*
+*Figure 4. The roofline of the selected GPU with the decode and verification operating points for the chosen model, GPU count (tensor-parallel shards), batch size, context length, and draft length; drag the crosshair to probe any intensity. Weights and KV cache are split across GPUs, and the fit badge checks that each shard fits in HBM. At batch 1 the 70B decode point sits ≈295× left of the H100 ridge and runs at ≈0.3% of fp16 peak — decode is bandwidth-bound, which is why speculative decoding's real currency is memory traffic: the draft's per-token weight bytes become the $c$ of Section 4, and one verification pass re-reads the same weights once for all $K+1$ positions ($\beta \approx 0$).*
 
 ### A worked example on the H100
 
-Put the pieces together with published hardware and model numbers. Serve a 70B-parameter target with a 7B-parameter draft, both fp16: $2P_t = 140$ GB and $2P_d = 14$ GB of weight traffic per token. On an H100 SXM5 ($W \approx 3.35$ TB/s, $P_{\text{peak}} \approx 989$ TFLOP/s fp16 dense), a bandwidth-bound target decode step costs
+Put the pieces together with published hardware and model numbers. Serve a 70B-parameter target with a 7B-parameter draft, both fp16: $2P_t = 140$ GB and $2P_d = 14$ GB of weight traffic per token. A 70B fp16 model does not fit in one H100's 80 GB of HBM, so shard it with 8-way tensor parallelism: each GPU holds $140/8 = 17.5$ GB of weights and one-eighth of the KV cache, and the draft is sharded the same way to keep the comparison symmetric. Per GPU the roofline is unchanged — weights, bandwidth, and FLOPs all divide by the same factor — and on an H100 SXM5 ($W \approx 3.35$ TB/s, $P_{\text{peak}} \approx 989$ TFLOP/s fp16 dense) each bandwidth-bound target decode step streams the 17.5 GB shard through one GPU's bandwidth:
 
 $$
-t_{\text{target}} \approx \frac{140 \times 10^9}{3.35 \times 10^{12}} \approx 41.8\ \text{ms/token},
+t_{\text{target}} \approx \frac{140 \times 10^9 / 8}{3.35 \times 10^{12}} \approx \frac{17.5 \times 10^9}{3.35 \times 10^{12}} \approx 5.2\ \text{ms/token},
 $$
 
 and one draft step costs
 
 $$
-t_{\text{draft}} \approx \frac{14 \times 10^9}{3.35 \times 10^{12}} \approx 4.2\ \text{ms/token},
+t_{\text{draft}} \approx \frac{14 \times 10^9 / 8}{3.35 \times 10^{12}} \approx 0.5\ \text{ms/token}.
 $$
 
-so the cost coefficient is $c = t_{\text{draft}} / t_{\text{target}} \approx 0.10$. Take $\alpha = 0.8$ — inside the papers' measured range of 0.62–0.88 — and $\beta = 0$: the verification pass is one batched forward whose cost is already the base term, per the conditional-scoring argument above. The Section 4 model then gives, around the optimum:
+Because both models are bandwidth-bound on the same hardware, the cost coefficient is the weight ratio and the GPU count cancels:
+
+$$
+c = \frac{t_{\text{draft}}}{t_{\text{target}}} = \frac{14}{140} \approx 0.10.
+$$
+
+Take $\alpha = 0.8$ — inside the papers' measured range of 0.62–0.88 — and $\beta = 0$: the verification pass is one batched forward whose cost is already the base term, per the conditional-scoring argument above. The Section 4 model then gives, around the optimum:
 
 | Draft length $K$ | Expected tokens $N_K$ | Cost $D_K$ | Modeled speedup $S_K$ |
 |---:|---:|---:|---:|
@@ -259,9 +265,9 @@ so the cost coefficient is $c = t_{\text{draft}} / t_{\text{target}} \approx 0.1
 | 6 | 3.9514 | 1.60 | 2.47× |
 | 7 | 4.1611 | 1.70 | 2.45× |
 
-The marginal test decides where to stop. At $K = 6$: $\alpha^6 / c = 0.262 / 0.10 = 2.62 > S_5 = 2.46$, so add position 6. At $K = 7$: $\alpha^7 / c = 0.210 / 0.10 = 2.10 \le S_6 = 2.47$, so stop. The modeled optimum is $K = 6$ at $2.47\times$: effective time per token falls from 41.8 ms to $\approx 16.9$ ms, or from $\approx 24$ to $\approx 59$ tokens/s.
+The marginal test decides where to stop. At $K = 6$: $\alpha^6 / c = 0.262 / 0.10 = 2.62 > S_5 = 2.46$, so add position 6. At $K = 7$: $\alpha^7 / c = 0.210 / 0.10 = 2.10 \le S_6 = 2.47$, so stop. The modeled optimum is $K = 6$ at $2.47\times$: effective time per token falls from $\approx 5.2$ ms to $\approx 2.1$ ms, and the eight-GPU fleet's throughput rises from $\approx 190$ to $\approx 470$ tokens/s.
 
-The draft's own traffic is the point: its 14 GB per token is the $c \approx 0.10$. KV caches add more. A Mistral-7B-class draft (32 layers, 8 KV heads, 128-dim heads, fp16) stores $2 \times 32 \times 8 \times 128 \times 2 = 131{,}072$ bytes $\approx 128$ KiB per token, so a 4,096-token context holds 512 MiB per request; a Llama-3-70B-class target (80 layers, 8 KV heads, 128-dim) stores $2 \times 80 \times 8 \times 128 \times 2 = 327{,}680$ bytes $\approx 320$ KiB per token, about 1.25 GiB per request at 4K context. These caches are the memory-pressure term: re-read on every verification pass and displacing serving batches.
+The draft's own traffic is the point: its $2P_d = 14$ GB per token is the $c \approx 0.10$. KV caches add more. A Mistral-7B-class draft (32 layers, 8 KV heads, 128-dim heads, fp16) stores $2 \times 32 \times 8 \times 128 \times 2 = 131{,}072$ bytes $\approx 128$ KiB per token, so a 4,096-token context holds 512 MiB per request; a Llama-3-70B-class target (80 layers, 8 KV heads, 128-dim) stores $2 \times 80 \times 8 \times 128 \times 2 = 327{,}680$ bytes $\approx 320$ KiB per token, about 1.25 GiB per request at 4K context. Tensor parallelism shards the cache like the weights: at 8-way TP the target's 4K context is $\approx 168$ MB per GPU, and every decode step re-reads it — $\approx 168$ MB per token per GPU against a 17.5 GB weight stream, a $\approx 1\%$ tax that keeps $\beta$ near 0.01. Verification re-reads KV for every proposed position plus the final check: with $K = 6$ and 4K context, $7 \times 4096 + 21 = 28{,}693$ KV positions per request, $\approx 9.4$ GB across the fleet — under 7% of the verification weight traffic. These caches are the memory-pressure term: re-read on every verification pass and displacing serving batches.
 
 This is arithmetic from published hardware and model specifications, not a benchmark: it shows how the Section 4 model consumes measured quantities ($c$, $\alpha$, $\beta$), and every number here is reproducible on a calculator.
 
@@ -361,8 +367,8 @@ A fourth axis is the *verification rule* itself: [Sun et al.](https://openreview
 1. **Acceptance is not constant or independent.** The i.i.d. model behind $N_K$ is a convenient fiction. Chen et al. measure the accepted share of each $K+1$-token loop falling as $K$ grows (their Figure 1), and Leviathan et al. measure acceptance between 0.62 and 0.88 across targets and temperatures — collapsing to 0.03–0.05 for standalone n-gram drafts (their Table 3). Track acceptance by position and request class before trusting any single number.
 2. **The cost model is linear.** Constant $c$ and $\beta$ buy the clean marginal rule; real verification latency varies nonlinearly with block length, context length, and batch size. The papers show the residual error: with $\alpha = 0.8$ and $c = 0.04$, Leviathan et al. predict $3.3\times$ and measure $2.8\times$ (their Table 4). When tuning a deployment, feed measured per-configuration $c$ and $\beta$ into the marginal test, then check the predicted optimum against a real sweep.
 3. **Latency and throughput are different objectives.** A configuration that minimizes single-request latency can reduce aggregate throughput under continuous batching. Chen et al. even note that mean tokens per second under speculation can exceed the idealized ceiling imposed by memory bandwidth — a throughput statement that says nothing about any single request's tail latency. Evaluate both against the actual serving scheduler.
-4. **Memory is part of the cost.** The draft model and its KV cache consume memory that could hold more serving batches. In fp16, a Mistral-7B-class KV cache grows $\approx 128$ KiB per token and a Llama-3-70B-class one $\approx 320$ KiB per token — 512 MiB and 1.25 GiB per request at a 4,096-token context — and both are re-read on every verification pass. At long context, cache capacity, not bandwidth, becomes the binding constraint.
-5. **Hardware shapes the answer.** Gains concentrate in bandwidth-bound regimes with spare compute, and the ridge measures how much spare compute exists: batch-16 decode sits at $\approx 10\%$ of an A100's ridge ($312 / 2.0 = 156$ FLOP/byte) but only $\approx 5\%$ of an H100's ($989 / 3.35 \approx 295$). The same $\alpha$ yields different speedups on different hardware, and near-zero on already-saturated batches.
+4. **Memory is part of the cost.** The draft model and its KV cache consume memory that could hold more serving batches. In fp16, a Mistral-7B-class KV cache grows $\approx 128$ KiB per token and a Llama-3-70B-class one $\approx 320$ KiB per token — 512 MiB and 1.25 GiB per request at a 4,096-token context (divided across GPUs under tensor parallelism) — and both are re-read on every verification pass. At long context, cache capacity, not bandwidth, becomes the binding constraint.
+5. **Hardware shapes the answer.** Gains concentrate in bandwidth-bound regimes with spare compute, and the ridge measures how much spare compute exists: batch-16 decode at a 4K context sits at $\approx 9\%$ of an A100's ridge ($312 / 2.0 = 156$ FLOP/byte) but only $\approx 5\%$ of an H100's ($989 / 3.35 \approx 295$). The same $\alpha$ yields different speedups on different hardware, and near-zero on already-saturated batches.
 6. **Exactness depends on matching the sampled distributions.** Target and draft must share a tokenizer, and the guarantee is relative to the target distribution *after* any sampling transformations — the same temperature, top-k, and top-p must be applied to both models' outputs before the ratio is evaluated. Chen et al. report the acceptance rate is robust to the exact transform parameters, but the guarantee requires the transforms to match.
 7. **Draft quality is domain-dependent.** The same target yields $2.46\times$ on HumanEval but $1.92\times$ on XSum in Chen et al.'s measurements; prompt-lookup decoding reports a consistent $\approx 2.4\times$ on summarization and context-QA but much smaller gains on open-ended chat turns. Speculation pays most where output is predictable from context — code, summarization, citations — and least on free-form generation.
 8. **Alternative designs are not drop-in replacements.** Block- and tree-verification schemes change the acceptance structure and need their own correctness arguments, and Medusa's default "typical acceptance" abandons exactness by design. Each method trades exactness, memory, and acceptance differently (Section 8); the marginal rule applies to the standard scheme, not automatically to its variants.

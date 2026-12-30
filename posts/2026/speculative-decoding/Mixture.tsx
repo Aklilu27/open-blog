@@ -15,31 +15,39 @@ function binomial(n: number, k: number) {
 }
 
 export function Mixture() {
-  const [spread, setSpread] = useState(0.15)
+  const [gap, setGap] = useState(0.3)
+  const [share, setShare] = useState(0.5)
   const [draftLength, setDraftLength] = useState(8)
   const [incrementalCost, setIncrementalCost] = useState(0.05)
 
+  // The mean acceptance is pinned at 0.80: with an easy-request share w and a
+  // class gap g = α_h − α_l, the classes are α_h = ᾱ + g(1−w), α_l = ᾱ − g·w.
   const meanAlpha = 0.8
-  const highAlpha = meanAlpha + spread
-  const lowAlpha = meanAlpha - spread
+  const highAlpha = meanAlpha + gap * (1 - share)
+  const lowAlpha = meanAlpha - gap * share
+  // Keep both class acceptance rates inside [0, 1].
+  const gapMax = Math.min(0.38, (1 - meanAlpha) / (1 - share), meanAlpha / share)
 
   const values = useMemo(() => {
     const meanTokens = expectedTokens(meanAlpha, draftLength)
     const easyTokens = expectedTokens(highAlpha, draftLength)
     const hardTokens = expectedTokens(lowAlpha, draftLength)
-    const mixtureTokens = (easyTokens + hardTokens) / 2
+    const mixtureTokens = share * easyTokens + (1 - share) * hardTokens
     const roundCost = 1 + draftLength * incrementalCost
     // N″(ᾱ) = Σ i(i−1)ᾱ^(i−2): the curvature that drives the Jensen gap.
     let curvature = 0
     for (let i = 2; i <= draftLength; i++) curvature += i * (i - 1) * Math.pow(meanAlpha, i - 2)
-    // Exact gap closed form: Σ_{m even, m≥2} s^m · Σ_{i=m}^K C(i, m) ᾱ^(i−m).
+    // Exact gap closed form: Σ_{m≥2} g^m · Σ_{i=m}^K C(i, m) ᾱ^(i−m) ·
+    // [w(1−w)^m + (1−w)(−w)^m]. Odd powers vanish only for a balanced mix.
     let gapClosedForm = 0
-    for (let m = 2; m <= draftLength; m += 2) {
+    for (let m = 2; m <= draftLength; m++) {
       let inner = 0
       for (let i = m; i <= draftLength; i++) inner += binomial(i, m) * Math.pow(meanAlpha, i - m)
-      gapClosedForm += Math.pow(spread, m) * inner
+      const sign = m % 2 === 0 ? 1 : -1
+      const mixWeight = share * Math.pow(1 - share, m) + (1 - share) * sign * Math.pow(share, m)
+      gapClosedForm += Math.pow(gap, m) * inner * mixWeight
     }
-    const leadingTerm = 0.5 * curvature * spread * spread
+    const leadingTerm = 0.5 * curvature * gap * gap * share * (1 - share)
     return {
       meanTokens,
       easyTokens,
@@ -56,7 +64,7 @@ export function Mixture() {
       // cost, so the mean-α planner understates modeled speedup by the same gap.
       biasPct: ((mixtureTokens - meanTokens) / meanTokens) * 100,
     }
-  }, [meanAlpha, highAlpha, lowAlpha, draftLength, incrementalCost])
+  }, [meanAlpha, highAlpha, lowAlpha, draftLength, incrementalCost, share, gap])
 
   const maxTokens = draftLength + 1
 
@@ -85,25 +93,48 @@ export function Mixture() {
     <div className="my-8 rounded-xl border border-ink-200 bg-white p-6 dark:border-ink-700 dark:bg-ink-900">
       <h3 className="mt-0 mb-1 text-base font-semibold">Why the mean acceptance rate hides workload variation</h3>
       <p className="mb-4 text-sm text-ink-500 dark:text-ink-400">
-        Half of rounds are easy (high α), half hard (low α), both with the same mean of 0.80 and the same draft
-        length and cost. Because expected tokens per round is convex in α, averaging α first underestimates the
-        true expected token count — a Jensen&rsquo;s inequality gap.
+        A share w of rounds are easy (high α) and 1−w hard (low α), pinned to the same mean of 0.80 and the same
+        draft length and cost. Because expected tokens per round is convex in α, averaging α first underestimates
+        the true expected token count — a Jensen&rsquo;s inequality gap.
       </p>
 
       {/* Controls */}
       <div className="mb-4">
         <label className="mb-1 flex justify-between text-sm font-medium">
-          <span>Spread around mean α = 0.80</span>
-          <span className="font-mono text-teal-600 dark:text-teal-400">±{spread.toFixed(2)} probability</span>
+          <span>Acceptance gap between classes g</span>
+          <span className="font-mono text-teal-600 dark:text-teal-400">{gap.toFixed(2)} probability</span>
         </label>
         <input
-          aria-label="Acceptance-rate spread around the mean, probability"
+          aria-label="Acceptance gap between classes, probability"
           type="range"
           min={0}
-          max={0.19}
+          max={gapMax}
           step={0.01}
-          value={spread}
-          onChange={(event) => setSpread(Number(event.target.value))}
+          value={gap}
+          onChange={(event) => setGap(Number(event.target.value))}
+          className="w-full accent-teal-500"
+        />
+      </div>
+      <div className="mb-4">
+        <label className="mb-1 flex justify-between text-sm font-medium">
+          <span>Easy-request share w</span>
+          <span className="font-mono text-teal-600 dark:text-teal-400">
+            {Math.round(share * 100)}% easy · {Math.round((1 - share) * 100)}% hard
+          </span>
+        </label>
+        <input
+          aria-label="Easy-request share, percent"
+          type="range"
+          min={10}
+          max={90}
+          step={1}
+          value={Math.round(share * 100)}
+          onChange={(event) => {
+            const next = Number(event.target.value) / 100
+            const maxGap = Math.min(0.38, (1 - meanAlpha) / (1 - next), meanAlpha / next)
+            setShare(next)
+            setGap((prev) => Math.min(prev, maxGap))
+          }}
           className="w-full accent-teal-500"
         />
       </div>
@@ -143,10 +174,10 @@ export function Mixture() {
       {/* Class readout */}
       <div className="mb-5 flex flex-wrap gap-2">
         <span className="rounded-lg bg-teal-50 px-3 py-1.5 font-mono text-xs font-semibold text-teal-700 dark:bg-teal-950/30 dark:text-teal-300">
-          easy α = {highAlpha.toFixed(2)}
+          easy {Math.round(share * 100)}% · α = {highAlpha.toFixed(2)}
         </span>
         <span className="rounded-lg bg-violet-50 px-3 py-1.5 font-mono text-xs font-semibold text-violet-700 dark:bg-violet-950/30 dark:text-violet-300">
-          hard α = {lowAlpha.toFixed(2)}
+          hard {Math.round((1 - share) * 100)}% · α = {lowAlpha.toFixed(2)}
         </span>
         <span className="rounded-lg bg-ink-100 px-3 py-1.5 font-mono text-xs font-semibold text-ink-600 dark:bg-ink-800 dark:text-ink-300">
           mean α = {meanAlpha.toFixed(2)}
@@ -167,7 +198,7 @@ export function Mixture() {
         'Average of easy and hard rounds: E[N(α)]',
         values.mixtureTokens,
         'bg-amber-500',
-        `easy ${values.easyTokens.toFixed(3)} · hard ${values.hardTokens.toFixed(3)}`
+        `${Math.round(share * 100)}% easy ${values.easyTokens.toFixed(3)} · ${Math.round((1 - share) * 100)}% hard ${values.hardTokens.toFixed(3)}`
       )}
 
       {/* Speedup comparison */}
@@ -193,16 +224,16 @@ export function Mixture() {
       {/* Gap decomposition */}
       <div className="mt-4 rounded-lg border border-ink-100 bg-ink-50 p-3 dark:border-ink-800 dark:bg-ink-800/50">
         <div className="text-xs text-ink-500 dark:text-ink-400">
-          Gap closed form: E[N] − N(E[α]) = Σ<sub>m even</sub> s<sup>m</sup> · Σ<sub>i=m</sub><sup>K</sup> C(i, m)·ᾱ<sup>i−m</sup>
+          Gap closed form: E[N] − N(E[α]) = Σ<sub>m≥2</sub> g<sup>m</sup> · Σ<sub>i=m</sub><sup>K</sup> C(i, m)·ᾱ<sup>i−m</sup> · [w(1−w)<sup>m</sup> + (1−w)(−w)<sup>m</sup>]
         </div>
         <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 font-mono text-sm text-ink-700 dark:text-ink-200">
           <span>exact = {values.gap.toFixed(4)}</span>
           <span>summed = {values.gapClosedForm.toFixed(4)}</span>
-          <span className="text-teal-600 dark:text-teal-400">leading ½N″(ᾱ)s² = {values.leadingTerm.toFixed(4)}</span>
+          <span className="text-teal-600 dark:text-teal-400">leading ½N″(ᾱ)g²w(1−w) = {values.leadingTerm.toFixed(4)}</span>
         </div>
         <div className="mt-1 text-xs text-ink-500 dark:text-ink-400">
-          Curvature N″(ᾱ) = {values.curvature.toFixed(3)} here. The leading term is quadratic in the spread:
-          even a small ±s in acceptance costs a proportional s² in hidden expected tokens.
+          Curvature N″(ᾱ) = {values.curvature.toFixed(3)} here. The leading term is quadratic in the class gap g
+          and vanishes as the mix becomes one-sided: ½N″(ᾱ)g²w(1−w) — the gap is largest for a balanced workload.
         </div>
       </div>
 
@@ -263,16 +294,17 @@ export function Mixture() {
           })()}
         </svg>
         <div className="mt-1 text-xs text-ink-500 dark:text-ink-400">
-          The amber chord connects the easy and hard classes; at the mean α its midpoint (E[N]) sits above the
-          curve (N(E[α])) by the Jensen gap — the violet bracket. At spread 0 the two points coincide.
+          The amber chord connects the easy and hard classes; at the pinned mean α the share-weighted point (E[N])
+          sits above the curve (N(E[α])) by the Jensen gap — the violet bracket. At gap 0 the two points coincide.
         </div>
       </div>
 
       <p className="mt-4 text-xs leading-relaxed text-ink-500 dark:text-ink-400">
         Takeaway: N(α) = Σ α<sup>i</sup> is convex in α because N&Prime;(α) = Σ i(i−1)α<sup>i−2</sup> ≥ 0, so
         Jensen&rsquo;s inequality gives E[N(α)] ≥ N(E[α]) — planning with the mean acceptance underestimates
-        expected tokens whenever acceptance varies, and the gap grows with K. At spread 0 the two bars coincide.
-        The exact gap expands in even powers of the spread, with leading term ½N&Prime;(ᾱ)s². Because both classes
+        expected tokens whenever acceptance varies, and the gap grows with K. At gap 0 the two bars coincide.
+        The exact gap expands in powers of the class gap g, with leading term ½N&Prime;(ᾱ)g²w(1−w) — largest
+        at a balanced mix, zero for a one-class workload. Because both classes
         pay the same cost D<sub>K</sub> = 1 + K(c+β), the modeled speedup S<sub>K</sub> = N<sub>K</sub>/D<sub>K</sub>{' '}
         inherits the same convexity: the mean-α planner understates modeled speedup by{' '}
         {values.biasPct.toFixed(1)}% at these settings — log acceptance by request class instead of a single

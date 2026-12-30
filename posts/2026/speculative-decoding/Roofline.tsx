@@ -3,19 +3,30 @@
 import { useMemo, useRef, useState } from 'react'
 
 // Published fp16 (dense, no sparsity) specifications used in Section 6:
-//   H100 SXM5: 989 TFLOP/s, 3.35 TB/s HBM3  ->  ridge = 989/3.35 ~ 295 FLOP/byte
-//   A100 SXM 80GB: 312 TFLOP/s, 2.0 TB/s    ->  ridge = 312/2.0 = 156 FLOP/byte
+//   H100 SXM5: 989 TFLOP/s, 3.35 TB/s HBM3, 80 GB  ->  ridge = 989/3.35 ~ 295 FLOP/byte
+//   A100 SXM 80GB: 312 TFLOP/s, 2.0 TB/s, 80 GB    ->  ridge = 312/2.0 = 156 FLOP/byte
 const GPUS = [
-  { id: 'h100', name: 'H100 SXM5', peak: 989e12, bw: 3.35e12 },
-  { id: 'a100', name: 'A100 SXM 80GB', peak: 312e12, bw: 2.0e12 },
+  { id: 'h100', name: 'H100 SXM5', peak: 989e12, bw: 3.35e12, memoryBytes: 80e9 },
+  { id: 'a100', name: 'A100 SXM 80GB', peak: 312e12, bw: 2.0e12, memoryBytes: 80e9 },
 ]
 
 // fp16 weight bytes per token-position and per-token KV bytes, matching the
 // model classes in the article's H100 worked example (Mistral-7B-class and
-// Llama-3-70B-class KV sizes).
+// Llama-3-70B-class KV sizes). With N-way tensor parallelism each GPU holds
+// 1/N of the weights and 1/N of the KV heads.
 const MODELS = [
   { id: '7b', name: '7B parameters (14 GB fp16)', weightBytes: 14e9, kvBytes: 131072 },
   { id: '70b', name: '70B parameters (140 GB fp16)', weightBytes: 140e9, kvBytes: 327680 },
+]
+
+const CONTEXTS = [
+  { id: 512, name: '512' },
+  { id: 1024, name: '1K' },
+  { id: 2048, name: '2K' },
+  { id: 4096, name: '4K' },
+  { id: 8192, name: '8K' },
+  { id: 16384, name: '16K' },
+  { id: 32768, name: '32K' },
 ]
 
 const LOG_X_MIN = -1 // 0.1 FLOP/byte
@@ -45,11 +56,19 @@ function fmtMs(seconds: number) {
   return ms >= 1 ? ms.toFixed(1) : ms.toFixed(2)
 }
 
+function fmtGB(bytes: number) {
+  const gb = bytes / 1e9
+  if (gb >= 1) return `${gb >= 100 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`
+  return `${Math.round(gb * 1000)} MB`
+}
+
 export function Roofline() {
   const [gpuId, setGpuId] = useState('h100')
   const [modelId, setModelId] = useState('70b')
+  const [gpuCount, setGpuCount] = useState(8)
   const [batch, setBatch] = useState(1)
   const [draftLength, setDraftLength] = useState(6)
+  const [context, setContext] = useState(4096)
   const [probe, setProbe] = useState(GPUS[0].peak / GPUS[0].bw)
   const [dragging, setDragging] = useState(false)
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -60,22 +79,37 @@ export function Roofline() {
   const positions = draftLength + 1
 
   const values = useMemo(() => {
-    // Decode: batch B generates one new token per sequence. FLOPs ~= 2P·B;
-    // bytes = the 2P weight bytes (streamed once for the whole batch) + B KV reads.
-    const decodeFlops = model.weightBytes * batch
-    const decodeBytes = model.weightBytes + batch * model.kvBytes
+    // Tensor parallelism: each GPU holds 1/N of the weights and 1/N of the KV
+    // heads. FLOPs and bytes below are PER GPU; every GPU works in parallel.
+    const weightsPerGpu = model.weightBytes / gpuCount
+    const kvPerGpu = model.kvBytes / gpuCount
+    const fits = weightsPerGpu <= gpu.memoryBytes
+
+    // Decode: batch B generates one new token per sequence. Each sequence's
+    // attention re-reads the KV entries of its whole existing context L.
+    const decodeFlops = (model.weightBytes * batch) / gpuCount
+    const decodeKvBytes = batch * context * kvPerGpu
+    const decodeBytes = weightsPerGpu + decodeKvBytes
     const idec = decodeFlops / decodeBytes
     const thrDec = throughput(gpu, idec)
     const tDec = Math.max(decodeFlops / gpu.peak, decodeBytes / gpu.bw)
 
     // Verification: one batched forward over B sequences x (K+1) positions.
-    const verifyFlops = model.weightBytes * batch * positions
-    const verifyBytes = model.weightBytes + batch * positions * model.kvBytes
+    // Position j reads L + j - 1 cached KV entries, so the KV re-read totals
+    // (K+1)·L + K·(K+1)/2 entries per sequence.
+    const verifyKvPositions = positions * context + (draftLength * positions) / 2
+    const verifyKvBytes = batch * verifyKvPositions * kvPerGpu
+    const verifyBytes = weightsPerGpu + verifyKvBytes
+    const verifyFlops = (model.weightBytes * batch * positions) / gpuCount
     const iver = verifyFlops / verifyBytes
     const thrVer = throughput(gpu, iver)
     const tVer = Math.max(verifyFlops / gpu.peak, verifyBytes / gpu.bw)
 
+    const ratio = tVer / tDec
     return {
+      weightsPerGpu,
+      kvPerGpu,
+      fits,
       idec,
       iver,
       thrDec,
@@ -85,9 +119,13 @@ export function Roofline() {
       utilDec: thrDec / gpu.peak,
       utilVer: thrVer / gpu.peak,
       tokensPerSec: batch / tDec,
-      ratio: tVer / tDec,
+      ratio,
+      beta: (ratio - 1) / draftLength,
+      decodeKvBytes,
+      verifyKvBytes,
+      verifyComputeBound: verifyFlops / gpu.peak >= verifyBytes / gpu.bw,
     }
-  }, [gpu, model, batch, positions])
+  }, [gpu, model, gpuCount, batch, positions, context])
 
   const thrProbe = throughput(gpu, probe)
   const utilProbe = thrProbe / gpu.peak
@@ -138,8 +176,9 @@ export function Roofline() {
     <div className="my-8 rounded-xl border border-ink-200 bg-white p-6 dark:border-ink-700 dark:bg-ink-900">
       <h3 className="mt-0 mb-1 text-base font-semibold">Where decode and verification sit on the GPU roofline</h3>
       <p className="mb-4 text-sm text-ink-500 dark:text-ink-400">
-        The attainable throughput is min(peak, W&middot;I). Move batch, draft length, GPU, and model size and watch
-        the operating points slide; drag the crosshair on the plot to probe any arithmetic intensity.
+        The attainable throughput is min(peak, W&middot;I), per GPU under tensor parallelism. Move the GPU count,
+        model, batch, draft length, and context length and watch the operating points slide; drag the crosshair on
+        the plot to probe any arithmetic intensity.
       </p>
 
       {/* Controls */}
@@ -161,7 +200,7 @@ export function Roofline() {
           >
             {GPUS.map((g) => (
               <option key={g.id} value={g.id}>
-                {g.name} ({fmtTflops(g.peak)} TFLOP/s fp16, {g.bw / 1e12} TB/s)
+                {g.name} ({fmtTflops(g.peak)} TFLOP/s fp16, {g.bw / 1e12} TB/s, {g.memoryBytes / 1e9} GB)
               </option>
             ))}
           </select>
@@ -180,6 +219,40 @@ export function Roofline() {
             {MODELS.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 flex justify-between text-sm font-medium">
+            <span>GPU count (tensor parallel)</span>
+            <span className="font-mono text-teal-600 dark:text-teal-400">{gpuCount} GPUs</span>
+          </label>
+          <input
+            aria-label="GPU count, tensor-parallel"
+            type="range"
+            min={1}
+            max={16}
+            step={1}
+            value={gpuCount}
+            onChange={(event) => setGpuCount(Number(event.target.value))}
+            className="w-full accent-teal-500"
+          />
+        </div>
+        <div>
+          <label className="mb-1 flex justify-between text-sm font-medium">
+            <span>Context length L</span>
+            <span className="font-mono text-teal-600 dark:text-teal-400">{context} tokens</span>
+          </label>
+          <select
+            aria-label="Context length"
+            value={context}
+            onChange={(event) => setContext(Number(event.target.value))}
+            className="w-full rounded-md border border-ink-200 bg-white px-2 py-1.5 text-sm dark:border-ink-700 dark:bg-ink-900"
+          >
+            {CONTEXTS.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.id} tokens)
               </option>
             ))}
           </select>
@@ -217,6 +290,12 @@ export function Roofline() {
           />
         </div>
       </div>
+
+      {/* Physical feasibility */}
+      <p className={`mb-3 text-xs font-mono ${values.fits ? 'text-teal-600 dark:text-teal-400' : 'text-red-600 dark:text-red-400'}`}>
+        {values.fits ? '✓' : '✗'} {fmtGB(values.weightsPerGpu)} of weights per GPU
+        {values.fits ? ` (fits ${fmtGB(gpu.memoryBytes)} HBM, + ${fmtGB(context * values.kvPerGpu)} KV per sequence at this context)` : ` does not fit ${fmtGB(gpu.memoryBytes)} HBM — raise the GPU count or pick a smaller model`}
+      </p>
 
       {/* Plot */}
       <svg
@@ -270,7 +349,7 @@ export function Roofline() {
         <line x1={L} x2={W - R} y1={yFor(thrProbe)} y2={yFor(thrProbe)} stroke="#14b8a6" strokeWidth="1" strokeDasharray="3 3" />
         <circle cx={xFor(probe)} cy={yFor(thrProbe)} r="5" fill="#14b8a6" />
         <text x={L} y={H - 8} fontSize="9" className="fill-ink-400 dark:fill-ink-500">
-          Attainable throughput (TFLOP/s, log scale)
+          Attainable throughput per GPU (TFLOP/s, log scale)
         </text>
         <text
           x={L + plotW / 2}
@@ -301,7 +380,7 @@ export function Roofline() {
       {/* Readouts */}
       <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="rounded-lg border border-ink-100 bg-ink-50 p-3 dark:border-ink-800 dark:bg-ink-800/50">
-          <div className="text-xs text-ink-500 dark:text-ink-400">Decode step (batch {batch})</div>
+          <div className="text-xs text-ink-500 dark:text-ink-400">Decode step (batch {batch}, {gpuCount} GPUs)</div>
           <div className="mt-1 font-mono text-sm text-ink-700 dark:text-ink-200">
             I &asymp; {fmtIntensity(values.idec)} FLOP/byte
           </div>
@@ -310,6 +389,9 @@ export function Roofline() {
           </div>
           <div className="font-mono text-sm text-ink-700 dark:text-ink-200">
             {fmtMs(values.tDec)} ms &rarr; {values.tokensPerSec.toFixed(0)} tokens/s
+          </div>
+          <div className="font-mono text-xs text-ink-500 dark:text-ink-400">
+            {fmtGB(values.weightsPerGpu)} weights + {fmtGB(values.decodeKvBytes)} KV re-reads per GPU
           </div>
         </div>
         <div className="rounded-lg border border-ink-100 bg-ink-50 p-3 dark:border-ink-800 dark:bg-ink-800/50">
@@ -321,25 +403,35 @@ export function Roofline() {
             {fmtTflops(values.thrVer)} TFLOP/s = {(values.utilVer * 100).toFixed(1)}% of peak
           </div>
           <div className="font-mono text-sm text-ink-700 dark:text-ink-200">
-            {fmtMs(values.tVer)} ms &rarr; {values.ratio.toFixed(2)}&times; the decode step
+            {fmtMs(values.tVer)} ms &rarr; {values.ratio.toFixed(2)}&times; the decode step (&beta; &asymp; {values.beta.toFixed(2)})
+          </div>
+          <div className="font-mono text-xs text-ink-500 dark:text-ink-400">
+            {fmtGB(values.weightsPerGpu)} weights + {fmtGB(values.verifyKvBytes)} KV re-reads per GPU
           </div>
         </div>
       </div>
 
       <p className="mt-4 text-xs leading-relaxed text-ink-500 dark:text-ink-400">
-        {values.ratio < 1.05 ? (
+        {values.ratio < 1.1 ? (
           <>
             The verification pass costs &asymp; {values.ratio.toFixed(2)} decode steps (&beta; &asymp; 0): the same{' '}
-            {model.weightBytes / 1e9} GB of weights is streamed once for all {positions} positions, per Chen et
-            al.&rsquo;s conditional-scoring argument. The decode point sits {Math.round(ridge / values.idec)}&times;
+            {fmtGB(values.weightsPerGpu)} of weights per GPU is streamed once for all {positions} positions, and KV
+            re-reads at this context length add little. The decode point sits {Math.round(ridge / values.idec)}&times;
             left of the ridge, so speculative decoding&rsquo;s currency is memory traffic, not FLOPs &mdash; and the
             draft&rsquo;s own per-token weight bytes are its <em>c</em> in Section 4.
           </>
-        ) : (
+        ) : values.verifyComputeBound ? (
           <>
             At this batch &times; (K+1) the verification pass has crossed the ridge and costs {values.ratio.toFixed(2)}
             &times; a decode step: verification no longer rides for free, which is exactly the &beta; &gt; 0 term of
             Section 4&rsquo;s cost model.
+          </>
+        ) : (
+          <>
+            KV-cache re-reads now dominate: verifying {positions} positions reads {fmtGB(values.verifyKvBytes)} of
+            cached K/V per GPU ({positions}&times; the context), pushing the pass to {values.ratio.toFixed(2)}
+            &times; a decode step (&beta; &asymp; {values.beta.toFixed(2)}) even though it stays below the ridge.
+            Shorten the context or batch harder and &beta; returns toward 0.
           </>
         )}
       </p>
