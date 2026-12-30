@@ -130,11 +130,28 @@ export function Roofline() {
   const thrProbe = throughput(gpu, probe)
   const utilProbe = thrProbe / gpu.peak
 
+  // Plot geometry (log-log). Declared before the drag handlers so the probe
+  // mapping can use the plot area rather than the full SVG width.
+  const W = 620
+  const H = 330
+  const L = 52
+  const R = 14
+  const T = 16
+  const B = 36
+  const plotW = W - L - R
+  const plotH = H - T - B
+  const xFor = (v: number) => L + ((Math.log10(v) - LOG_X_MIN) / (LOG_X_MAX - LOG_X_MIN)) * plotW
+  const yFor = (t: number) => T + ((LOG_Y_MAX - Math.log10(t)) / (LOG_Y_MAX - LOG_Y_MIN)) * plotH
+
   const intensityFromClientX = (clientX: number) => {
     if (!Number.isFinite(clientX)) return probe
     const rect = svgRef.current?.getBoundingClientRect()
     const width = rect && rect.width > 0 ? rect.width : 1
-    const rel = Math.min(1, Math.max(0, (clientX - (rect?.left ?? 0)) / width))
+    // Convert the pointer to viewBox coordinates, then clamp into the plot
+    // area: the chart has left and right margins (L and R), so mapping over
+    // the full SVG width would skew the crosshair.
+    const vx = ((clientX - (rect?.left ?? 0)) / width) * W
+    const rel = Math.min(1, Math.max(0, (vx - L) / plotW))
     return Math.pow(10, LOG_X_MIN + rel * (LOG_X_MAX - LOG_X_MIN))
   }
 
@@ -150,17 +167,6 @@ export function Roofline() {
   }
 
   // Plot geometry (log-log).
-  const W = 620
-  const H = 330
-  const L = 52
-  const R = 14
-  const T = 16
-  const B = 36
-  const plotW = W - L - R
-  const plotH = H - T - B
-  const xFor = (v: number) => L + ((Math.log10(v) - LOG_X_MIN) / (LOG_X_MAX - LOG_X_MIN)) * plotW
-  const yFor = (t: number) => T + ((LOG_Y_MAX - Math.log10(t)) / (LOG_Y_MAX - LOG_Y_MIN)) * plotH
-
   const xTicks = [0.1, 1, 10, 100, 1000, 10000]
   const yTicks = [1e11, 1e12, 1e13, 1e14, 1e15]
   const yTickLabel = (t: number) => (t === 1e11 ? '0.1' : t === 1e12 ? '1' : t === 1e13 ? '10' : t === 1e14 ? '100' : '1000')
@@ -178,7 +184,8 @@ export function Roofline() {
       <p className="mb-4 text-sm text-ink-500 dark:text-ink-400">
         The attainable throughput is min(peak, W&middot;I), per GPU under tensor parallelism. Move the GPU count,
         model, batch, draft length, and context length and watch the operating points slide; drag the crosshair on
-        the plot to probe any arithmetic intensity.
+        the plot to probe any arithmetic intensity. Latency readouts are idealized roofline estimates: tensor-parallel
+        all-reduce and other communication overhead are not modeled.
       </p>
 
       {/* Controls */}

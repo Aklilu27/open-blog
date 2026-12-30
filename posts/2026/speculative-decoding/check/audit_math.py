@@ -175,6 +175,19 @@ chk("KV verification positions K=6 L=4096 = 28693", 7 * 4096 + 21 == 28693)
 chk("KV verification traffic ~ 9.4 GB across fleet", abs(28693 * llama_kv - 9.4e9) < 0.1e9, f"{28693*llama_kv/1e9:.2f} GB")
 chk("KV verification traffic < 7% of verification weights", 28693 * llama_kv / 140e9 < 0.07, f"{28693*llama_kv/140e9:.4f}")
 
+# beta = 0.01 reconciliation: restoring the KV re-read tax enters the cost
+# model as d = c + beta = 0.11, and the optimum barely moves.
+s5b, s6b, s7b = S(0.8, 5, 0.11), S(0.8, 6, 0.11), S(0.8, 7, 0.11)
+chk("reconciled d=0.11: S5 = 2.380", abs(s5b - 2.380) < 0.001, f"{s5b:.4f}")
+chk("reconciled d=0.11: S6 = 2.380 (peak)", abs(s6b - 2.380) < 0.001, f"{s6b:.4f}")
+chk("reconciled d=0.11: S7 = 2.351", abs(s7b - 2.351) < 0.001, f"{s7b:.4f}")
+m6b, m7b = (0.8 ** 6) / 0.11, (0.8 ** 7) / 0.11
+chk("reconciled alpha^6/d = 2.383 > S5", abs(m6b - 2.383) < 0.002 and m6b > s5b, f"{m6b:.3f} vs {s5b:.3f}")
+chk("reconciled alpha^7/d = 1.907 <= S6", abs(m7b - 1.907) < 0.002 and m7b <= s6b, f"{m7b:.3f} vs {s6b:.3f}")
+chk("reconciled optimum stays K=6", S(0.8, 6, 0.11) == max(S(0.8, k, 0.11) for k in range(1, 17)))
+chk("reconciled 5.22/2.380 ~ 2.19 ms", abs((t_target * 1e3) / s6b - 2.19) < 0.05, f"{(t_target*1e3)/s6b:.2f}")
+chk("reconciled 1000/2.19 ~ 456 tok/s", abs(1000 / ((t_target * 1e3) / s6b) - 456) < 5, f"{1000/((t_target*1e3)/s6b):.1f}")
+
 # ---------- 9. Published tables quoted in Section 7 ----------
 chk("Chen XSum nucleus 14.1/7.52 ~ 1.92x", abs(14.1 / 7.52 - 1.92) < 0.05, f"{14.1/7.52:.3f}")
 chk("Chen XSum greedy 14.1/7.00 = 2.01x", abs(14.1 / 7.00 - 2.01) < 0.02, f"{14.1/7.00:.3f}")

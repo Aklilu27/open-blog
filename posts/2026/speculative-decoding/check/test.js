@@ -214,13 +214,15 @@ function check(name, actual, expected, tol = 0.001) {
   assert.ok(text.includes('ridge 156'), 'A100 ridge 156 shown')
   assert.ok(text.includes('8.8'), 'A100 70B decode 8.8 ms shown')
 
-  // drag the probe to the middle of the log axis: I = 10^1.5 = 31.6
+  // drag the probe to the middle of the PLOT area (viewBox x = L + plotW/2 =
+  // 52 + 554/2 = 329): I = 10^1.5 = 31.6. The mapping must respect the chart's
+  // left/right margins, so the full-SVG midpoint (x = 310) would NOT hit 31.6.
   const svg = container.querySelector('svg[role="img"]')
   svg.getBoundingClientRect = () => ({ left: 0, width: 620, right: 620, top: 0, height: 330, bottom: 330 })
   const overlay = svg.querySelector('rect[data-probe="true"]')
   assert.ok(overlay, 'probe overlay present')
-  fireEvent.pointerDown(overlay, { clientX: 310, pointerId: 1 })
-  fireEvent.pointerMove(overlay, { clientX: 310 })
+  fireEvent.pointerDown(overlay, { clientX: 329, pointerId: 1 })
+  fireEvent.pointerMove(overlay, { clientX: 329 })
   text = container.textContent
   assert.ok(text.includes('31.6'), 'probe drag readout 31.6 shown')
   console.log('PASS Roofline slider states')

@@ -15,7 +15,7 @@ npm run verify
 | build | `tsc -p tsconfig.compile.json` | The **real** article components (`../Acceptance.tsx`, `../DraftLength.tsx`, `../Mixture.tsx`, `../Roofline.tsx`) compile cleanly under strict TypeScript — the content-repo substitute for a production build of the component code |
 | typecheck | `tsc --noEmit -p tsconfig.json` | Strict type-checking over the same four files — the substitute for lint in this content-only fork (no ESLint config ships here) |
 | test | `node test.js && node test-boundaries.js` | jsdom + Testing Library render all four components in a simulated DOM and drive every interaction: slider states, numeric readouts, the Roofline crosshair drag, the Mixture bias card and convexity plot |
-| audit | `python audit_math.py` | Re-derives **every number in the article and in the components** from first principles (219 checks): acceptance sampling, draft-length economics, the Jensen mixture gap, the Roofline worked example with tensor parallelism and KV-cache traffic, the published Chen/Leviathan figures, and every displayed Roofline/Mixture value |
+| audit | `python audit_math.py` | Re-derives **every number in the article and in the components** from first principles (227 checks): acceptance sampling, draft-length economics, the Jensen mixture gap, the Roofline worked example with tensor parallelism and KV-cache traffic (including the β = 0.01 reconciliation), the published Chen/Leviathan figures, and every displayed Roofline/Mixture value |
 | mdx | `node mdx-check.mjs` | Compiles `../index.mdx` with `@mdx-js/mdx` + `remark-math` (the site's MDX + KaTeX-delimiter pipeline) and asserts the four component imports, frontmatter export, and math tokenization |
 
 ## Recorded result (last run)
@@ -23,8 +23,8 @@ npm run verify
 ```
 ALL INTERACTION TESTS PASSED
 ALL BOUNDARY TESTS PASSED
-RESULT: ALL PASS              (audit_math.py, 219 checks)
-MDX COMPILE OK (79091 bytes of compiled JS)
+RESULT: ALL PASS              (audit_math.py, 227 checks)
+MDX COMPILE OK (81235 bytes of compiled JS)
 ```
 
 Key spot checks asserted by the harness:
@@ -35,6 +35,13 @@ Key spot checks asserted by the harness:
   β ≈ 0.01; the probe sits at the ridge and reads "989 TFLOP/s (100.0% of
   peak)"; with GPU count 1 the 70B model reports "does not fit"
   (140 GB > 80 GB)
+- Probe drag maps to the plot area, not the full SVG: dragging to the
+  plot-area midpoint (viewBox x = 52 + 554/2 = 329) reads I = 10^1.5 = 31.6;
+  the full-SVG midpoint (x = 310) would not
+- Worked-example β reconciliation: with the KV re-read tax restored
+  (d = c + β = 0.11), S5 = 2.380, S6 = 2.380 (peak), S7 = 2.351, the
+  marginal test passes at K = 6 (α⁶/d ≈ 2.383 > S5) and fails at K = 7
+  (α⁷/d ≈ 1.907 ≤ S6), the optimum stays at K = 6 → ≈2.2 ms, ≈456 tokens/s
 - Context sweep: L=32K → verify ratio 1.43, β ≈ 0.07 (KV-dominated);
   B=64, K=8, L=512 → verification compute-bound, ratio 1.81, β > 0
 - B=16 → decode intensity 13.9, 4.7% of peak, 2656 tokens/s; A100 → ridge
