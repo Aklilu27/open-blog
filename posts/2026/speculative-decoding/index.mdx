@@ -216,10 +216,10 @@ Speculative decoding reduces the number of serial target decoding steps by turni
 
 **Verification is a small prefill.** Verifying $K + 1$ positions streams the same weights once but performs $(K+1)\times$ the FLOPs, moving intensity to roughly $B\,(K+1)$ — the mechanism by which speculation trades spare compute for saved serial steps. The saving is real only where spare compute exists: in latency-bound, low-batch serving. In high-throughput serving with large continuous batches, the target decode is already near the compute-bound side, the "spare" compute is already committed, and drafting competes with it — speculation can *reduce* total throughput there.
 
-**The draft is not free.** Every drafted token costs the draft model's own weight traffic ($2P_d$ bytes per token) and its KV cache. Both models' KV caches also occupy memory; at long context, cache reads and writes are a second bandwidth consumer on top of weights, and the verification pass reads KV entries for $K+1$ positions per request. The roofline bound
+**The draft is not free.** Every drafted token costs the draft model's own weight traffic ($2P_d$ bytes per token) and its KV cache. Both models' KV caches also occupy memory; at long context, cache reads and writes are a second bandwidth consumer on top of weights, and the verification pass reads KV entries for $K+1$ positions per request. The roofline bound, with $P$ the achieved throughput, $W$ the memory bandwidth, and $I$ the arithmetic intensity,
 
 $$
-P \le \min(P_{\text{peak}},\ B \cdot I)
+P \le \min(P_{\text{peak}},\ W \cdot I)
 $$
 
 is a useful *vocabulary* for this trade-off — not a complete latency model. It omits kernel launch overhead, attention's quadratic FLOPs, sampling, cache-management stalls, and the serial dependence of draft generation on the previous draft token. The right draft length is the one that wins when all of these are measured on your serving stack, which is exactly why the cost model in Section 4 carries explicit $c$ and $\beta$ terms rather than pretending to be a closed-form hardware prediction.
