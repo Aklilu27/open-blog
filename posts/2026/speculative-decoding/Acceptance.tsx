@@ -1,43 +1,122 @@
-import React, { useState } from 'react'
+'use client'
 
-const p = [0.6, 0.3, 0.1]
+import { useState } from 'react'
 
-export default function Acceptance() {
-  const [w, setW] = useState(0)
-  const start = [0.1, 0.3, 0.6]
-  const q = start.map((x, i) => (1 - w) * x + w * p[i])
-  const alpha = q.reduce((s, x, i) => s + Math.min(x, p[i]), 0)
+const TOKENS = ['A', 'B', 'C']
+const TARGET = [0.6, 0.3, 0.1]
+const INITIAL_DRAFT = [0.1, 0.3, 0.6]
+
+export function Acceptance() {
+  const [weight, setWeight] = useState(0)
+
+  // Interpolate from a deliberately different draft distribution toward p.
+  const draft = INITIAL_DRAFT.map((value, i) => (1 - weight) * value + weight * TARGET[i])
+  const accepted = TARGET.map((p, i) => Math.min(p, draft[i]))
+  const correction = TARGET.map((p, i) => Math.max(0, p - draft[i]))
+  const alpha = accepted.reduce((sum, value) => sum + value, 0)
+  const totalVariation = 1 - alpha
+  const outputMass = alpha + correction.reduce((sum, value) => sum + value, 0)
+
   return (
-    <figure style={{ border: '1px solid rgba(128,128,128,0.35)', borderRadius: 12, padding: 20, margin: '24px 0' }}>
-      <div style={{ fontWeight: 700, fontSize: 17, marginBottom: 12 }}>A better draft is accepted more often</div>
-      <label>
-        Draft training progress toward target (%): <strong>{Math.round(w * 100)}</strong>{' '}
-        <input type="range" min={0} max={1} step={0.01} value={w} onChange={(e) => setW(Number(e.target.value))} />
-      </label>
-      <div style={{ overflowX: 'auto' }}>
-      <table style={{ width: '100%', textAlign: 'right', marginTop: 12 }}>
-        <thead>
-          <tr><th>Token</th><th>Draft q</th><th>Accepted</th><th>From correction</th><th>Output (= p)</th></tr>
-        </thead>
-        <tbody>
-          {p.map((pi, i) => {
-            const kept = Math.min(pi, q[i])
-            return (
-              <tr key={i}>
-                <td>{'ABC'[i]}</td>
-                <td>{q[i].toFixed(2)}</td>
-                <td>{kept.toFixed(2)}</td>
-                <td>{(pi - kept).toFixed(2)}</td>
-                <td>{pi.toFixed(2)}</td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
+    <div className="my-8 rounded-xl border border-ink-200 bg-white p-6 dark:border-ink-700 dark:bg-ink-900">
+      <h3 className="mt-0 mb-1 text-base font-semibold">How distribution overlap controls acceptance</h3>
+      <p className="mb-4 text-sm text-ink-500 dark:text-ink-400">
+        The target distribution p is fixed. Move the draft q toward p: the teal accepted mass grows,
+        the violet correction mass shrinks, and their sum per token never changes.
+      </p>
+
+      {/* Control */}
+      <div className="mb-5">
+        <label className="mb-1 flex justify-between text-sm font-medium">
+          <span>Draft&ndash;to&ndash;target interpolation</span>
+          <span className="font-mono text-teal-600 dark:text-teal-400">{Math.round(weight * 100)}%</span>
+        </label>
+        <input
+          aria-label="Draft-to-target interpolation, percent"
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={weight}
+          onChange={(event) => setWeight(Number(event.target.value))}
+          className="w-full accent-teal-500"
+        />
+        <div className="mt-1 flex justify-between text-xs text-ink-400 dark:text-ink-500">
+          <span>draft q ≠ p</span>
+          <span>q = p</span>
+        </div>
       </div>
-      <figcaption style={{ marginTop: 12, fontSize: 14, opacity: 0.8 }}>
-        Figure 1: Acceptance rate α = {alpha.toFixed(2)}. A better draft raises α, while the output column never changes.
-      </figcaption>
-    </figure>
+
+      {/* Per-token reconstruction bars */}
+      <div className="mb-4 space-y-3">
+        {TOKENS.map((token, i) => (
+          <div key={token} className="grid grid-cols-[2rem_3rem_1fr_5rem] items-center gap-3 text-sm">
+            <span className="font-semibold text-ink-800 dark:text-ink-100">{token}</span>
+            <span className="font-mono text-xs text-ink-500 dark:text-ink-400">q = {draft[i].toFixed(2)}</span>
+            <div
+              className="h-7 overflow-hidden rounded-md bg-ink-100 dark:bg-ink-800"
+              role="img"
+              aria-label={`Token ${token}: accepted mass ${accepted[i].toFixed(3)}, correction mass ${correction[i].toFixed(3)}, target probability ${TARGET[i].toFixed(3)}`}
+            >
+              <div className="flex h-full w-full">
+                <div
+                  className="flex h-full items-center justify-center bg-teal-500 text-[10px] font-semibold text-white"
+                  style={{ width: `${(accepted[i] / TARGET[i]) * 100}%` }}
+                  title={`accepted mass ${accepted[i].toFixed(3)}`}
+                >
+                  {accepted[i] > 0.07 ? accepted[i].toFixed(2) : ''}
+                </div>
+                <div
+                  className="flex h-full items-center justify-center bg-violet-500 text-[10px] font-semibold text-white"
+                  style={{ width: `${(correction[i] / TARGET[i]) * 100}%` }}
+                  title={`correction mass ${correction[i].toFixed(3)}`}
+                >
+                  {correction[i] > 0.07 ? correction[i].toFixed(2) : ''}
+                </div>
+              </div>
+            </div>
+            <span className="text-right font-mono text-xs text-ink-700 dark:text-ink-200">p = {TARGET[i].toFixed(2)}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* Legend */}
+      <div className="mb-4 flex flex-wrap gap-4 text-xs text-ink-500 dark:text-ink-400">
+        <span className="flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-2.5 rounded-sm bg-teal-500" />
+          accepted: min(p, q)
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" />
+          correction: max(0, p − q)
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-2.5 rounded-sm bg-ink-300 dark:bg-ink-600" />
+          the full bar is p
+        </span>
+      </div>
+
+      {/* Summary cards */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="rounded-lg border border-ink-100 bg-ink-50 p-3 dark:border-ink-800 dark:bg-ink-800/50">
+          <div className="text-xs text-ink-500 dark:text-ink-400">Acceptance α = Σ min(p, q)</div>
+          <div className="font-mono text-lg font-semibold text-teal-600 dark:text-teal-400">{alpha.toFixed(3)}</div>
+        </div>
+        <div className="rounded-lg border border-ink-100 bg-ink-50 p-3 dark:border-ink-800 dark:bg-ink-800/50">
+          <div className="text-xs text-ink-500 dark:text-ink-400">Total variation TV(p, q) = 1 − α</div>
+          <div className="font-mono text-lg font-semibold text-violet-600 dark:text-violet-400">{totalVariation.toFixed(3)}</div>
+        </div>
+        <div className="rounded-lg border border-ink-100 bg-ink-50 p-3 dark:border-ink-800 dark:bg-ink-800/50">
+          <div className="text-xs text-ink-500 dark:text-ink-400">Output mass = accepted + corrected</div>
+          <div className="font-mono text-lg font-semibold text-ink-700 dark:text-ink-200">{outputMass.toFixed(3)}</div>
+        </div>
+      </div>
+
+      <p className="mt-4 text-xs leading-relaxed text-ink-500 dark:text-ink-400">
+        Takeaway: accepted mass plus correction mass equals p for every token, so the output distribution is
+        exactly the target — only the speed changes. α = Σ min(p, q) = 1 − TV(p, q) is the acceptance you should
+        expect, and it is the overlap of the two distributions, not their argmax agreement.
+      </p>
+    </div>
   )
 }

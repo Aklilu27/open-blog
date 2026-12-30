@@ -1,158 +1,323 @@
 ---
-title: "Speculative Decoding: Faster Generation, Same Distribution"
-slug: speculative-decoding
+title: "Speculative Decoding: Exact Sampling, Draft-Length Economics, and the GPU Bottleneck"
+slug: "speculative-decoding"
 date: "2026-12-30"
-summary: "Why speculative decoding is exact, and a one-line rule for when one more draft token stops paying off."
-tags:
-  - inference
-  - llm
-  - speculative-decoding
-authors:
-  - name: Aklilu Abera
-    github: Aklilu27
+contentType: "blog-post"
+draft: false
 publishOnZeroShotMind: true
+tags: ["inference", "llm", "speculative-decoding", "gpu-systems"]
+authors:
+  - name: "Aklilu Abera"
+    github: "Aklilu27"
+summary: "Derives the exact rejection-sampling correction behind speculative decoding, a marginal rule for choosing draft length, and the GPU-bandwidth economics that decide when drafting actually pays off."
 ---
 
-import Acceptance from './Acceptance'
-import DraftLength from './DraftLength'
-import Mixture from './Mixture'
+import { Acceptance } from './Acceptance'
+import { DraftLength } from './DraftLength'
+import { Mixture } from './Mixture'
 
-Speculative decoding lets a small **draft model** propose tokens that a large **target model** verifies together. The central point of this post: the draft model never changes *what* you sample, only *how fast*, and there is a simple test for when drafting one more token makes things slower.
+Speculative decoding makes autoregressive generation faster **without changing what the model samples**: a small draft model proposes tokens, a large target model verifies them in one parallel pass, and a rejection-sampling correction repairs the first bad proposal. Two questions are worth more than any implementation detail. First, *why is the correction exact* — that is, why does the algorithm's output distribution equal the target model's exactly? Second, *how many draft tokens should you propose* before the extra compute and memory traffic outweigh the serial steps you save? The first question has a clean answer: $\alpha = 1 - \mathrm{TV}(p, q)$. The second is a marginal-cost test: add draft position $K$ only while $\alpha^K / (c + \beta) > S_{K-1}$. This article derives both, then checks them against the GPU bandwidth economics that decide whether speculation is fast in practice.
 
-## The algorithm
+## 1. The setup: two distributions at every prefix
 
-The draft $q$ proposes $K$ tokens. The target $p$ scores them in one pass. Going left to right, accept token $x$ with probability $\min(1, p(x)/q(x))$. At the first rejection, sample a replacement from
+Let $h$ be the token prefix generated so far. The target model defines the next-token distribution $p(\cdot \mid h)$; the draft model defines $q(\cdot \mid h)$. The prefix is omitted below for readability, but it matters: after each accepted draft token, both models are evaluated on the extended prefix.
 
-$$r(x) = \frac{\max(0,\ p(x) - q(x))}{\sum_y \max(0,\ p(y) - q(y))}$$
+One speculative round works like this:
 
-and discard the rest. Both distributions are conditioned on the same prefix.
+1. The draft autoregressively proposes $K$ tokens, sampling each from its own distribution at the current prefix.
+2. The target evaluates all $K + 1$ relevant prefixes in **one batched forward pass**, producing $p$ at every position. The logits are batched; the decisions are not.
+3. Verification proceeds left to right. A draft token $x \sim q$ is accepted with probability $\min(1, p(x)/q(x))$.
+4. At the first rejection, a replacement token is sampled from a **residual distribution** built from $p$ and $q$, and all later draft tokens are discarded.
+5. If all $K$ draft tokens are accepted, one bonus token is sampled from $p$ at the final prefix.
 
-## Why it is exact
+The claim is **distribution-level exactness**: under the algorithm's assumptions, the sequence of emitted tokens has the same distribution as sampling autoregressively from the target model. It does not mean every random run reproduces the same sequence a baseline run would have produced with a different random stream.
 
-A token is emitted either by acceptance, with probability $\min(p(x), q(x))$, or by correction. The total rejection probability is
+## 2. Why the rejection correction is exact
 
-$$1 - \sum_y \min(p(y), q(y)) = \sum_y \max(0,\ p(y) - q(y))$$
+For a single proposal $x \sim q$, accept it with probability
 
-which cancels the denominator of $r$. Therefore
+$$
+a(x) = \min\!\left(1, \frac{p(x)}{q(x)}\right),
+$$
 
-$$P(x) = \min(p(x), q(x)) + \max(0,\ p(x) - q(x)) = p(x)$$
+evaluated only where $q(x) > 0$; a token the draft can never propose can never be accepted. The probability that $x$ is both proposed and accepted is therefore
 
-The same sum gives the expected acceptance rate at a position: $\alpha = \sum_x \min(p(x), q(x)) = 1 - \mathrm{TV}(p, q)$, where TV is total variation distance.
+$$
+q(x)\, a(x) = \min(p(x), q(x)).
+$$
+
+If the proposal is rejected, sample a replacement from the residual distribution
+
+$$
+r(x) = \frac{\max(0,\ p(x) - q(x))}{\sum_y \max(0,\ p(y) - q(y))}.
+$$
+
+The numerator is exactly the probability mass of $p$ that acceptance *failed* to produce at $x$. The total rejection probability is the sum of those shortfalls:
+
+$$
+P(\text{reject}) = 1 - \sum_y \min(p(y), q(y)) = \sum_y \max(0,\ p(y) - q(y)),
+$$
+
+which cancels the denominator of $r$. The correction mass at $x$ is therefore
+
+$$
+P(\text{reject and correct to } x) = \max(0,\ p(x) - q(x)),
+$$
+
+and the total output probability is the sum of the accepted and corrected contributions:
+
+$$
+\begin{aligned}
+P(\text{output} = x) &= \min(p(x), q(x)) + \max(0,\ p(x) - q(x)) \\
+&= p(x).
+\end{aligned}
+$$
+
+So the output distribution is exactly $p$. Applied at each prefix during sequential verification, this argument holds inductively along the generated sequence, which is why the full generated text retains the target distribution.
+
+The probability that a proposal survives, averaged over proposals drawn from $q$, is
+
+$$
+\alpha = \sum_x q(x)\, a(x) = \sum_x \min(p(x), q(x)).
+$$
+
+This is where total variation distance enters. Since $\sum_x (p(x) - q(x)) = 0$, the positive and negative parts of $p - q$ have equal mass:
+
+$$
+\operatorname{TV}(p, q) = \frac12 \sum_x |p(x) - q(x)| = \sum_x \max(0,\ p(x) - q(x)) = 1 - \alpha.
+$$
+
+Rearranging,
+
+$$
+\boxed{\ \alpha = 1 - \operatorname{TV}(p, q)\ }.
+$$
+
+This is a sharper statement than "the draft usually agrees with the target." Acceptance is the *overlap of the two next-token distributions*, not the probability that their argmax tokens match. Two drafts that both rank token A first can have very different acceptance rates depending on how much probability mass they place everywhere else.
 
 <Acceptance />
 
-## When does one more draft token help?
+*Figure 1. The draft distribution changes as the slider moves, but for every token the accepted mass plus the residual correction mass equals the fixed target probability. Acceptance $\alpha$ is exactly the overlap of the two distributions.*
 
-Model each draft as accepted with the same independent probability $\alpha$. A round emits $N_K$ tokens on average, counting the correction or bonus token:
+## 3. Expected tokens in one speculative round
 
-$$N_K = \sum_{i=0}^{K} \alpha^i$$
+To count tokens, assume — deliberately — that each draft position is accepted independently with the same probability $\alpha$. This is a simplification: real acceptance varies by prefix, position, prompt type, and sampling settings. The point of the model is a clean closed form, which Leviathan et al. generalize in their analysis of expected acceptance under real drafts.
 
-Measure cost in target steps. Let $c$ be the cost of one draft token and $\beta$ the extra verification cost per drafted token. A round costs $D_K = 1 + K(c + \beta)$, so the speedup is $S_K = N_K / D_K$.
+Under the i.i.d. assumption, a round emits its $(i+1)$-th token exactly when the first $i$ draft tokens were all accepted, which has probability $\alpha^i$. With $K$ proposals, plus the correction token after a rejection or the bonus token after full acceptance,
 
-Going from $K-1$ to $K$ adds $\alpha^K$ tokens and $c + \beta$ cost. A ratio rises only if the added part beats the current ratio:
+$$
+N_K = 1 + \alpha + \alpha^2 + \cdots + \alpha^K = \sum_{i=0}^{K} \alpha^i.
+$$
 
-$$S_K > S_{K-1} \iff \frac{\alpha^K}{c + \beta} > S_{K-1}$$
+For $\alpha \ne 1$ this is the geometric sum
 
-Two consequences follow.
+$$
+N_K = \frac{1 - \alpha^{K+1}}{1 - \alpha},
+$$
 
-- **First token:** since $S_0 = 1$, drafting helps at all only if $\alpha > c + \beta$.
-- **One peak:** once the test fails, it keeps failing. $S_K$ then lies at or above $\alpha^K/(c+\beta)$, which exceeds $\alpha^{K+1}/(c+\beta)$. You can stop at the first $K$ that does not help.
+and $N_K = K + 1$ when $\alpha = 1$. With $\alpha = 0.8$ and $K = 4$:
 
-### Worked example
+$$
+N_4 = 1 + 0.8 + 0.64 + 0.512 + 0.4096 = 3.3616.
+$$
 
-Take $\alpha = 0.8$, $c = 0.05$, $\beta = 0$.
+A round emits 3.3616 tokens *on average* in this model. No individual round ever emits a fractional token; this is an expectation over rounds.
 
-| $K$ | $N_K$ | $D_K$ | $S_K$ |
-|---|---|---|---|
-| 1 | 1.80 | 1.05 | 1.71 |
-| 4 | 3.36 | 1.20 | 2.80 |
-| 8 | 4.33 | 1.40 | 3.09 |
-| 12 | 4.73 | 1.60 | 2.95 |
+## 4. A marginal rule for draft length
 
-*Table 1: Speedup rises, peaks and then falls.*
+A high acceptance rate is necessary for speculation to help, but it does not by itself say how many tokens to draft — every extra draft position costs draft-model time, verification compute, and memory traffic.
+
+Use a deliberately simple normalized cost model. Measure all costs in target decoding steps:
+
+$$
+D_K = 1 + K(c + \beta),
+$$
+
+where $1$ is one target verification pass (normalized to one target decoding-step unit), $c$ is the incremental cost of drafting one token, and $\beta$ is the incremental verification cost per drafted token — both in the same units. The modeled speedup is
+
+$$
+S_K = \frac{N_K}{D_K}.
+$$
+
+This is an analytical model, not a hardware law. It assumes a fixed verification base cost and constant per-token costs; real runtimes are nonlinear in batch size, sequence length, kernel choice, cache traffic, and utilization. The model's job is to expose *where* the optimum comes from, not to predict wall-clock numbers.
+
+Write $d = c + \beta$. Moving from draft length $K - 1$ to $K$ adds $\alpha^K$ expected tokens at cost $d$. The average speedup rises exactly when the added piece beats the current average:
+
+$$
+S_K > S_{K-1}
+\iff
+\frac{N_{K-1} + \alpha^K}{D_{K-1} + d} > \frac{N_{K-1}}{D_{K-1}}
+\iff
+\alpha^K D_{K-1} > N_{K-1}\, d
+\iff
+\boxed{\ \frac{\alpha^K}{d} > S_{K-1}\ }.
+$$
+
+The test compares the next draft position's expected contribution per unit cost against the speedup already achieved. Two consequences follow.
+
+**One peak.** $S_K$ is the weighted average of $S_{K-1}$ and the marginal ratio $\alpha^K / d$, with weights $D_{K-1}/(D_{K-1} + d)$ and $d/(D_{K-1} + d)$. If the test fails at $K$, then $\alpha^K/d \le S_{K-1}$, so the weighted average satisfies $S_K \le S_{K-1}$, and moreover $\alpha^{K+1}/d = \alpha \cdot (\alpha^K/d) \le \alpha^K/d \le S_K$ — the next marginal ratio is even smaller, so the next test fails too. Under this constant-$\alpha$, constant-$d$ model, the speedup curve has a single peak, and you can stop at the first failing $K$. Measured latency curves need not have this property; verify the shape on real hardware.
+
+**First token.** Since $S_0 = N_0/D_0 = 1$, drafting helps at all only if $\alpha > c + \beta$. If that fails, the model says to skip speculation entirely — a useful check before benchmarking.
+
+### Worked cost-model example
+
+Take $\alpha = 0.8$, $c = 0.05$, $\beta = 0$, so $D_K = 1 + 0.05K$.
+
+| Draft length $K$ | Expected tokens $N_K$ | Cost $D_K$ | Modeled speedup $S_K$ |
+|---:|---:|---:|---:|
+| 1 | 1.8000 | 1.05 | 1.71× |
+| 4 | 3.3616 | 1.20 | 2.80× |
+| 8 | 4.3289 | 1.40 | 3.09× |
+| 12 | 4.7251 | 1.60 | 2.95× |
+
+*Table 1. Speedup rises to a peak near $K = 8$ and then falls. The point is not that eight is universal; it is that the optimum is set jointly by acceptance and incremental cost.*
 
 <DraftLength />
 
-## Check the token count
+*Figure 2. Change the acceptance probability and per-token costs to see where the marginal benefit stops exceeding the current average. This is an analytical model of the trade-off, not a hardware benchmark.*
 
-This simulates the acceptance process and compares it with $N_K$.
+## 5. Why one average acceptance rate can mislead
+
+Acceptance varies across prompts, positions, and request types. Consider a workload with two equally common classes — easy rounds with acceptance $\alpha_h$ and hard rounds with $\alpha_l$ — where each round stays in its class and both classes pay the same cost.
+
+For $K \ge 2$, the function
+
+$$
+N_K(\alpha) = \sum_{i=0}^{K} \alpha^i
+$$
+
+is convex on $[0, 1]$, because
+
+$$
+N_K''(\alpha) = \sum_{i=2}^{K} i\,(i-1)\,\alpha^{i-2} \ge 0.
+$$
+
+Jensen's inequality therefore gives
+
+$$
+\mathbb{E}[N_K(\alpha)] \;\ge\; N_K(\mathbb{E}[\alpha]),
+$$
+
+with strict inequality when $\alpha$ actually varies. Planning with the mean acceptance **underestimates** expected tokens per round, and the gap grows with $K$: each additional $\alpha^i$ term widens the convexity.
+
+Concretely, let half the rounds have $\alpha = 0.95$ and half have $\alpha = 0.65$, with $K = 8$. The mean acceptance is $0.80$. The mean-only estimate is $N_8(0.80) \approx 4.3289$ tokens per round, while averaging the two class-specific expectations gives $\tfrac12\big(N_8(0.95) + N_8(0.65)\big) \approx 5.0965$. With $c = 0.05$, $\beta = 0$, the corresponding modeled speedups are $3.09\times$ versus $3.64\times$ — a 18% difference in predicted throughput from the same mean $\alpha$.
+
+The conclusion is deliberately limited: the inequality concerns expected tokens under the stated mixture model. It does not by itself predict real throughput, because easy and hard requests may differ in draft cost, verification cost, sequence length, or scheduling behavior.
+
+<Mixture />
+
+*Figure 3. The same mean acceptance hides different workload-level expected token counts. The displayed speedups use the same simplified cost model for both groups; log acceptance by request class, not one global number.*
+
+## 6. Connect the algorithm to the GPU bottleneck
+
+Speculative decoding reduces the number of serial target decoding steps by turning several future-token evaluations into one parallel verification pass. Whether that helps depends on *why* single-token decode was slow in the first place.
+
+**Memory-bound decode.** A decode step for a $P$-parameter model performs roughly $2P$ FLOPs per token but must stream roughly $2P$ bytes of weights (fp16) from HBM per token — for one token, arithmetic intensity is about 1 FLOP/byte. An H100 SXM5 has ~989 TFLOP/s of fp16 compute and ~3.35 TB/s of bandwidth, so its roofline ridge sits at $989 / 3.35 \approx 295$ FLOP/byte. Batch $B$ decode lands at intensity $\approx B$: three orders of magnitude below the ridge at batch size 1. The GPU is bandwidth-starved, and most of its compute sits idle.
+
+**Verification is a small prefill.** Verifying $K + 1$ positions streams the same weights once but performs $(K+1)\times$ the FLOPs, moving intensity to roughly $B\,(K+1)$ — the mechanism by which speculation trades spare compute for saved serial steps. The saving is real only where spare compute exists: in latency-bound, low-batch serving. In high-throughput serving with large continuous batches, the target decode is already near the compute-bound side, the "spare" compute is already committed, and drafting competes with it — speculation can *reduce* total throughput there.
+
+**The draft is not free.** Every drafted token costs the draft model's own weight traffic ($2P_d$ bytes per token) and its KV cache. Both models' KV caches also occupy memory; at long context, cache reads and writes are a second bandwidth consumer on top of weights, and the verification pass reads KV entries for $K+1$ positions per request. The roofline bound
+
+$$
+P \le \min(P_{\text{peak}},\ B \cdot I)
+$$
+
+is a useful *vocabulary* for this trade-off — not a complete latency model. It omits kernel launch overhead, attention's quadratic FLOPs, sampling, cache-management stalls, and the serial dependence of draft generation on the previous draft token. The right draft length is the one that wins when all of these are measured on your serving stack, which is exactly why the cost model in Section 4 carries explicit $c$ and $\beta$ terms rather than pretending to be a closed-form hardware prediction.
+
+## 7. What to measure, and what has been measured
+
+Published results show the hardware context matters. [Chen et al.](https://arxiv.org/abs/2302.01318) report a 2–2.5× decoding speedup for a 70-billion-parameter Chinchilla model with an optimized distributed implementation; [Leviathan et al.](https://proceedings.mlr.press/v202/leviathan23a.html) report 2–3× speedups against an optimized baseline (T5X) in their evaluated setting. These are measurements for the papers' specific models, hardware, implementations, and baselines — evidence that the method can help, not a promise for your deployment.
+
+This article reports no new hardware benchmark. The methodology below is what a reproducible evaluation should record, for each draft length and workload class:
+
+| Measurement | Why it matters |
+|---|---|
+| Output tokens/s and inter-token latency | Distinguishes serving throughput from user-visible decode delay |
+| Acceptance rate by draft position | Shows where draft quality decays along the proposal |
+| Draft-model latency per token | Isolates the $c$ term of the cost model |
+| Target verification latency per pass | Isolates the $1 + K\beta$ terms |
+| Batch size, prompt and output lengths | Makes results reproducible across serving regimes |
+| Peak GPU memory and KV-cache usage | Reveals memory pressure from running two models |
+| Hardware, precision, and software versions | Defines the tested system |
+
+Do not infer speedup from acceptance rate alone. Two systems with the same $\alpha$ can have different speedups because their draft cost, verification kernels, batch size, and memory behavior differ.
+
+### A simulation that checks the theory
+
+The following simulation samples rounds under the independent, constant-$\alpha$ assumption and compares the result with $N_K$. It is a check of the geometric expectation — not a benchmark of a language model or a GPU. This is the only "measurement" this article performs, and it is a measurement of the math, not of hardware.
 
 ```python
 import random
 
-random.seed(0)
-a, K, n = 0.8, 4, 200_000
+random.seed(7)
+alpha = 0.8
+K = 4
+trials = 200_000
 
-def round_tokens():
+def speculative_round_tokens():
     accepted = 0
-    while accepted < K and random.random() < a:
+    while accepted < K and random.random() < alpha:
         accepted += 1
+    # One correction token after rejection, or one bonus token
+    # when all K draft proposals are accepted.
     return accepted + 1
 
-print(sum(round_tokens() for _ in range(n)) / n)
-print(sum(a**i for i in range(K + 1)))  # 3.3616
+measured = sum(speculative_round_tokens() for _ in range(trials)) / trials
+theoretical = sum(alpha ** i for i in range(K + 1))
+
+print(f"Simulation:  {measured:.4f}")
+print(f"Theory:      {theoretical:.4f}")
 ```
 
-## Why one average acceptance rate misleads
+The simulation should land near $3.3616$, with small random variation that shrinks as `trials` grows.
 
-Suppose some rounds are easy and others hard, with $\alpha$ fixed within a round. Each term $\alpha^i$ is convex for $i \ge 1$, so Jensen's inequality gives
+## 8. Alternative ways to draft
 
-$$E[N_K(\alpha)] \ge N_K(E[\alpha])$$
+Standard speculative sampling is one point in a design space. The alternatives differ in where the draft comes from, whether exactness is kept, and what memory they cost.
 
-with strict inequality when $\alpha$ varies and $K \ge 2$. Planning with the mean **underestimates** tokens per round, and the error grows with $K$.
+| Method | Draft source | Exact distribution? | Extra memory | Strongest when |
+|---|---|---|---|---|
+| Standard speculative sampling | Separate small LM | Yes (rejection sampling) | Draft weights + KV cache | General workloads; draft can be tuned independently |
+| [Medusa](https://arxiv.org/abs/2401.10774) | Extra decoding heads on the target itself | No (typical acceptance); exact variant exists | Small head parameters | No room for a second model; wants minimal latency |
+| [EAGLE](https://arxiv.org/abs/2401.15077) | Lightweight head conditioned on target features | Yes | Small head parameters | Higher acceptance than standalone small drafts |
+| [Prompt lookup decoding](https://github.com/apoorvumang/prompt-lookup-decoding) | n-gram matching from prompt and generated text | Yes | None (no model) | Copy-heavy output: code, citations, boilerplate |
 
-Take half the rounds at $\alpha = 0.95$ and half at $0.65$, with $c = 0.05$ and $K = 8$. The mean predicts $4.33$ tokens and a $3.09\times$ speedup. The mix yields $5.10$ tokens and $3.64\times$. So log acceptance by request type, not just one global number.
+*Table 2. The four designs trade exactness, memory, and draft quality differently.*
 
-<Mixture />
+**Medusa** trains multiple decoding heads on top of the target's last hidden state, so each head predicts one future position and no separate draft model is needed; a tree of candidate continuations is verified with tree-structured attention in one pass. Its default acceptance scheme relaxes exact rejection sampling in favor of a "typical acceptance" heuristic, which trades the distribution guarantee for higher acceptance — the lossless option is available but weaker.
 
-## A complete implementation
+**EAGLE** makes the draft a single-layer head conditioned on the *target's* second-to-last-layer features rather than on token embeddings, so the draft inherits much of the target's contextual uncertainty handling. It still uses the standard acceptance-sampling verification, so exactness is preserved while reported acceptance is substantially higher than standalone small draft models achieve.
 
-This runs the whole algorithm on a toy language model in which the next token depends on the previous one. It then checks two-step output frequencies against the target.
+**Prompt lookup decoding** replaces the draft model with n-gram matching: candidate continuations are looked up from the prompt and previously generated text. It costs no model memory and adds no KV cache, and it is exact under the same rejection scheme — but acceptance collapses on novel or paraphrased content, which is why it shines on code and structured text and degrades on free-form prose.
 
-```python
-import numpy as np
+A fourth axis is the *verification rule* itself: [Sun et al.](https://openreview.net/forum?id=OWwc8eOIm8) show that verifying a whole block jointly, rather than token by token, can raise acceptance further, continuing the line that starts with [blockwise parallel decoding](https://arxiv.org/abs/1811.03115). Such schemes need their own correctness argument and should not be treated as interchangeable implementations.
 
-rng = np.random.default_rng(1)
-P = np.array([[.6, .3, .1], [.2, .5, .3], [.3, .2, .5]])  # target
-Q = np.array([[.3, .4, .3], [.3, .4, .3], [.5, .2, .3]])  # draft
+## 9. Limitations and design choices
 
-def speculative_round(last, K=4):
-    draft, x = [], last
-    for _ in range(K):
-        nxt = rng.choice(3, p=Q[x])
-        draft.append((x, nxt))
-        x = nxt
-    out = []
-    for prev, tok in draft:  # one batched target pass in a real system
-        p, q = P[prev], Q[prev]
-        if rng.random() < min(1, p[tok] / q[tok]):
-            out.append(tok)
-            continue
-        r = np.maximum(p - q, 0)
-        out.append(rng.choice(3, p=r / r.sum()))
-        return out
-    out.append(rng.choice(3, p=P[x]))  # bonus token
-    return out
+1. **Acceptance is not constant or independent.** The i.i.d. model behind $N_K$ is a convenient fiction; real acceptance varies by prefix, position, prompt class, and sampling settings. Track acceptance by position and request class before trusting any single number.
+2. **The cost model is linear.** Constant $c$ and $\beta$ buy the clean marginal rule; real verification latency varies nonlinearly with block length, context length, and batch size. When tuning a deployment, replace $D_K$ with measured per-configuration costs and re-derive the optimum empirically.
+3. **Latency and throughput are different objectives.** A configuration that minimizes single-request latency can reduce aggregate throughput under continuous batching. Evaluate both against the actual serving scheduler, not one in isolation.
+4. **Memory is part of the cost.** The draft model and its KV cache consume memory that could hold more serving batches; at long context, cache capacity can become the binding constraint rather than bandwidth.
+5. **Hardware dependencies.** Gains concentrate in bandwidth-bound regimes with spare compute. On compute-bound prefill, on already-saturated batches, or on hardware with different roofline shapes, the same $\alpha$ yields different speedups.
+6. **Exactness depends on matching the sampled distributions.** Target and draft must share a tokenizer, and the rejection guarantee is relative to the target distribution *after* any sampling transformations (temperature, top-k, top-p) applied consistently to both models' outputs.
+7. **Alternative verification designs are not drop-in replacements.** Block- and tree-verification schemes change the acceptance structure and require their own correctness analysis.
 
-counts = np.zeros(3)
-for _ in range(100_000):
-    out = []
-    while len(out) < 2:
-        out += speculative_round(out[-1] if out else 0)
-    counts[out[1]] += 1
+## 10. Takeaways
 
-print(counts / counts.sum())
-print((P @ P)[0])  # exact two-step distribution
-```
-
-## Where the model breaks
-
-- **Acceptance is not constant.** It varies by position and prompt, and errors can cluster. Measure it on your own traffic.
-- **Verification is not always flat.** The extra cost $\beta$ depends on hardware, sequence length and batch size.
-- **Latency is not throughput.** With large serving batches there may be little spare compute, so drafting can reduce total throughput.
-- **Memory.** The draft model and its cache need space too.
+- The rejection correction preserves the target next-token distribution exactly: accepted mass plus residual correction mass equals $p$ at every prefix.
+- Acceptance is distribution overlap: $\alpha = \sum_x \min(p(x), q(x)) = 1 - \operatorname{TV}(p, q)$.
+- Under constant independent acceptance, a round emits $\sum_{i=0}^{K} \alpha^i$ tokens on average.
+- The marginal rule $\alpha^K / (c + \beta) > S_{K-1}$ gives a principled stopping test for draft length under a constant incremental-cost model — and predicts a single-peaked speedup curve.
+- Jensen's inequality says mean acceptance underestimates expected tokens when acceptance varies across workload classes.
+- Speculation converts spare GPU compute into saved serial steps; it pays off most in memory-bound, low-batch decode and must be re-measured in every other regime.
 
 ## References
 
-- Leviathan, Kalman and Matias, [Fast Inference from Transformers via Speculative Decoding](https://arxiv.org/abs/2211.17192)
-- Chen et al., [Accelerating Large Language Model Decoding with Speculative Sampling](https://arxiv.org/abs/2302.01318)
+1. Yaniv Leviathan, Matan Kalman, and Yossi Matias. [Fast Inference from Transformers via Speculative Decoding](https://proceedings.mlr.press/v202/leviathan23a.html). ICML, 2023. Presents the exact speculative-sampling correction and the analysis of expected accepted tokens.
+2. Charlie Chen, Sebastian Borgeaud, et al. [Accelerating Large Language Model Decoding with Speculative Sampling](https://arxiv.org/abs/2302.01318). 2023. Reports 2–2.5× Chinchilla-70B decoding speedups with an optimized distributed implementation.
+3. Tianle Cai, Yuhong Li, et al. [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](https://arxiv.org/abs/2401.10774). ICML, 2024. Drafting via extra decoding heads and tree attention, with typical acceptance.
+4. Yuhui Li, Fangyun Wei, Chao Zhang, Hongyang Zhang. [EAGLE: Speculative Sampling Requires Rethinking Feature Uncertainty](https://arxiv.org/abs/2401.15077). ICML, 2024. Feature-level drafting with exact acceptance sampling.
+5. Apoorv Saxena. [Prompt Lookup Decoding](https://github.com/apoorvumang/prompt-lookup-decoding). 2023. Model-free n-gram drafting with rejection-sampling verification.
+6. Samuel Williams, Andrew Waterman, and David Patterson. [Roofline: An Insightful Visual Performance Model for Floating-Point Programs and Multicore Architectures](https://escholarship.org/uc/item/5tz795vq). Communications of the ACM, 2009.
+7. Ziteng Sun, Uri Mendlovic, Yaniv Leviathan, et al. [Block Verification Accelerates Speculative Decoding](https://openreview.net/forum?id=OWwc8eOIm8). ICLR, 2025. Joint block verification as an alternative to token-by-token verification.
+8. Mitchell Stern, Noam Shazeer, Jakob Uszkoreit. [Blockwise Parallel Decoding for Deep Autoregressive Models](https://arxiv.org/abs/1811.03115). NeurIPS, 2018. An early blockwise proposal scheme in the lineage of speculative verification.
