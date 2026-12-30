@@ -1,0 +1,348 @@
+'use client'
+
+import { useMemo, useRef, useState } from 'react'
+
+// Published fp16 (dense, no sparsity) specifications used in Section 6:
+//   H100 SXM5: 989 TFLOP/s, 3.35 TB/s HBM3  ->  ridge = 989/3.35 ~ 295 FLOP/byte
+//   A100 SXM 80GB: 312 TFLOP/s, 2.0 TB/s    ->  ridge = 312/2.0 = 156 FLOP/byte
+const GPUS = [
+  { id: 'h100', name: 'H100 SXM5', peak: 989e12, bw: 3.35e12 },
+  { id: 'a100', name: 'A100 SXM 80GB', peak: 312e12, bw: 2.0e12 },
+]
+
+// fp16 weight bytes per token-position and per-token KV bytes, matching the
+// model classes in the article's H100 worked example (Mistral-7B-class and
+// Llama-3-70B-class KV sizes).
+const MODELS = [
+  { id: '7b', name: '7B parameters (14 GB fp16)', weightBytes: 14e9, kvBytes: 131072 },
+  { id: '70b', name: '70B parameters (140 GB fp16)', weightBytes: 140e9, kvBytes: 327680 },
+]
+
+const LOG_X_MIN = -1 // 0.1 FLOP/byte
+const LOG_X_MAX = 4 // 10,000 FLOP/byte
+const LOG_Y_MIN = 11 // 1e11 FLOP/s = 0.1 TFLOP/s
+const LOG_Y_MAX = 15 // 1e15 FLOP/s = 1,000 TFLOP/s
+
+function throughput(gpu: { peak: number; bw: number }, intensity: number) {
+  return Math.min(gpu.peak, gpu.bw * intensity)
+}
+
+function fmtIntensity(v: number) {
+  if (v >= 100) return v.toFixed(0)
+  if (v >= 10) return v.toFixed(1)
+  return v.toFixed(2)
+}
+
+function fmtTflops(t: number) {
+  const tflops = t / 1e12
+  if (tflops >= 100) return tflops.toFixed(0)
+  if (tflops >= 10) return tflops.toFixed(1)
+  return tflops.toFixed(2)
+}
+
+function fmtMs(seconds: number) {
+  const ms = seconds * 1000
+  return ms >= 1 ? ms.toFixed(1) : ms.toFixed(2)
+}
+
+export function Roofline() {
+  const [gpuId, setGpuId] = useState('h100')
+  const [modelId, setModelId] = useState('70b')
+  const [batch, setBatch] = useState(1)
+  const [draftLength, setDraftLength] = useState(6)
+  const [probe, setProbe] = useState(GPUS[0].peak / GPUS[0].bw)
+  const [dragging, setDragging] = useState(false)
+  const svgRef = useRef<SVGSVGElement | null>(null)
+
+  const gpu = GPUS.find((g) => g.id === gpuId)!
+  const model = MODELS.find((m) => m.id === modelId)!
+  const ridge = gpu.peak / gpu.bw
+  const positions = draftLength + 1
+
+  const values = useMemo(() => {
+    // Decode: batch B generates one new token per sequence. FLOPs ~= 2P·B;
+    // bytes = the 2P weight bytes (streamed once for the whole batch) + B KV reads.
+    const decodeFlops = model.weightBytes * batch
+    const decodeBytes = model.weightBytes + batch * model.kvBytes
+    const idec = decodeFlops / decodeBytes
+    const thrDec = throughput(gpu, idec)
+    const tDec = Math.max(decodeFlops / gpu.peak, decodeBytes / gpu.bw)
+
+    // Verification: one batched forward over B sequences x (K+1) positions.
+    const verifyFlops = model.weightBytes * batch * positions
+    const verifyBytes = model.weightBytes + batch * positions * model.kvBytes
+    const iver = verifyFlops / verifyBytes
+    const thrVer = throughput(gpu, iver)
+    const tVer = Math.max(verifyFlops / gpu.peak, verifyBytes / gpu.bw)
+
+    return {
+      idec,
+      iver,
+      thrDec,
+      thrVer,
+      tDec,
+      tVer,
+      utilDec: thrDec / gpu.peak,
+      utilVer: thrVer / gpu.peak,
+      tokensPerSec: batch / tDec,
+      ratio: tVer / tDec,
+    }
+  }, [gpu, model, batch, positions])
+
+  const thrProbe = throughput(gpu, probe)
+  const utilProbe = thrProbe / gpu.peak
+
+  const intensityFromClientX = (clientX: number) => {
+    if (!Number.isFinite(clientX)) return probe
+    const rect = svgRef.current?.getBoundingClientRect()
+    const width = rect && rect.width > 0 ? rect.width : 1
+    const rel = Math.min(1, Math.max(0, (clientX - (rect?.left ?? 0)) / width))
+    return Math.pow(10, LOG_X_MIN + rel * (LOG_X_MAX - LOG_X_MIN))
+  }
+
+  const onPointerDown = (event: React.PointerEvent<SVGRectElement>) => {
+    setDragging(true)
+    if (typeof event.currentTarget.setPointerCapture === 'function') {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }
+    setProbe(intensityFromClientX(event.clientX))
+  }
+  const onPointerMove = (event: React.PointerEvent<SVGRectElement>) => {
+    if (dragging) setProbe(intensityFromClientX(event.clientX))
+  }
+
+  // Plot geometry (log-log).
+  const W = 620
+  const H = 330
+  const L = 52
+  const R = 14
+  const T = 16
+  const B = 36
+  const plotW = W - L - R
+  const plotH = H - T - B
+  const xFor = (v: number) => L + ((Math.log10(v) - LOG_X_MIN) / (LOG_X_MAX - LOG_X_MIN)) * plotW
+  const yFor = (t: number) => T + ((LOG_Y_MAX - Math.log10(t)) / (LOG_Y_MAX - LOG_Y_MIN)) * plotH
+
+  const xTicks = [0.1, 1, 10, 100, 1000, 10000]
+  const yTicks = [1e11, 1e12, 1e13, 1e14, 1e15]
+  const yTickLabel = (t: number) => (t === 1e11 ? '0.1' : t === 1e12 ? '1' : t === 1e13 ? '10' : t === 1e14 ? '100' : '1000')
+
+  // Roofline: slope 1 (bandwidth) up to the ridge, then the compute plateau.
+  const rooflinePoints = [
+    [xFor(Math.pow(10, LOG_X_MIN)), yFor(gpu.bw * Math.pow(10, LOG_X_MIN))],
+    [xFor(ridge), yFor(gpu.peak)],
+    [xFor(Math.pow(10, LOG_X_MAX)), yFor(gpu.peak)],
+  ]
+
+  return (
+    <div className="my-8 rounded-xl border border-ink-200 bg-white p-6 dark:border-ink-700 dark:bg-ink-900">
+      <h3 className="mt-0 mb-1 text-base font-semibold">Where decode and verification sit on the GPU roofline</h3>
+      <p className="mb-4 text-sm text-ink-500 dark:text-ink-400">
+        The attainable throughput is min(peak, W&middot;I). Move batch, draft length, GPU, and model size and watch
+        the operating points slide; drag the crosshair on the plot to probe any arithmetic intensity.
+      </p>
+
+      {/* Controls */}
+      <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label className="mb-1 flex justify-between text-sm font-medium">
+            <span>GPU</span>
+            <span className="font-mono text-teal-600 dark:text-teal-400">{gpu.name}</span>
+          </label>
+          <select
+            aria-label="GPU"
+            value={gpuId}
+            onChange={(event) => {
+              const next = GPUS.find((g) => g.id === event.target.value)!
+              setGpuId(next.id)
+              setProbe(next.peak / next.bw)
+            }}
+            className="w-full rounded-md border border-ink-200 bg-white px-2 py-1.5 text-sm dark:border-ink-700 dark:bg-ink-900"
+          >
+            {GPUS.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name} ({fmtTflops(g.peak)} TFLOP/s fp16, {g.bw / 1e12} TB/s)
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 flex justify-between text-sm font-medium">
+            <span>Model</span>
+            <span className="font-mono text-teal-600 dark:text-teal-400">{model.weightBytes / 1e9} GB fp16</span>
+          </label>
+          <select
+            aria-label="Model size"
+            value={modelId}
+            onChange={(event) => setModelId(event.target.value)}
+            className="w-full rounded-md border border-ink-200 bg-white px-2 py-1.5 text-sm dark:border-ink-700 dark:bg-ink-900"
+          >
+            {MODELS.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 flex justify-between text-sm font-medium">
+            <span>Batch size B</span>
+            <span className="font-mono text-teal-600 dark:text-teal-400">{batch} sequences</span>
+          </label>
+          <input
+            aria-label="Batch size, sequences"
+            type="range"
+            min={1}
+            max={64}
+            step={1}
+            value={batch}
+            onChange={(event) => setBatch(Number(event.target.value))}
+            className="w-full accent-teal-500"
+          />
+        </div>
+        <div>
+          <label className="mb-1 flex justify-between text-sm font-medium">
+            <span>Draft length K</span>
+            <span className="font-mono text-teal-600 dark:text-teal-400">{draftLength} positions</span>
+          </label>
+          <input
+            aria-label="Draft length, tokens"
+            type="range"
+            min={1}
+            max={8}
+            step={1}
+            value={draftLength}
+            onChange={(event) => setDraftLength(Number(event.target.value))}
+            className="w-full accent-teal-500"
+          />
+        </div>
+      </div>
+
+      {/* Plot */}
+      <svg
+        ref={svgRef}
+        role="img"
+        aria-label="GPU roofline plot with decode and verification operating points"
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full touch-none select-none"
+        onPointerUp={() => setDragging(false)}
+        onPointerLeave={() => setDragging(false)}
+      >
+        {yTicks.map((t) => (
+          <g key={t}>
+            <line x1={L} x2={W - R} y1={yFor(t)} y2={yFor(t)} stroke="currentColor" className="text-ink-200 dark:text-ink-800" strokeWidth="1" />
+            <text x={L - 6} y={yFor(t) + 3} textAnchor="end" fontSize="9" className="fill-ink-400 dark:fill-ink-500">
+              {yTickLabel(t)}
+            </text>
+          </g>
+        ))}
+        {xTicks.map((v) => (
+          <g key={v}>
+            <line x1={xFor(v)} x2={xFor(v)} y1={T} y2={H - B} stroke="currentColor" className="text-ink-200 dark:text-ink-800" strokeWidth="1" />
+            <text x={xFor(v)} y={H - B + 14} textAnchor="middle" fontSize="9" className="fill-ink-400 dark:fill-ink-500">
+              {v}
+            </text>
+          </g>
+        ))}
+        {/* Ridge */}
+        <line x1={xFor(ridge)} x2={xFor(ridge)} y1={yFor(gpu.peak)} y2={H - B} stroke="#8b5cf6" strokeWidth="1" strokeDasharray="5 4" />
+        <text x={xFor(ridge)} y={yFor(gpu.peak) - 6} textAnchor="middle" fontSize="9" fill="#8b5cf6">
+          ridge {ridge.toFixed(0)}
+        </text>
+        {/* Roofline */}
+        <polyline
+          points={rooflinePoints.map(([x, y]) => `${x},${y}`).join(' ')}
+          fill="none"
+          stroke="#0f766e"
+          strokeWidth="2"
+        />
+        {/* Decode and verification points */}
+        <circle cx={xFor(values.idec)} cy={yFor(values.thrDec)} r="5" fill="#f59e0b" />
+        <text x={xFor(values.idec)} y={yFor(values.thrDec) - 8} textAnchor="middle" fontSize="9" fill="#b45309">
+          decode
+        </text>
+        <circle cx={xFor(values.iver)} cy={yFor(values.thrVer)} r="5" fill="#8b5cf6" />
+        <text x={xFor(values.iver)} y={yFor(values.thrVer) + 15} textAnchor="middle" fontSize="9" fill="#7c3aed">
+          verify K+1
+        </text>
+        {/* Draggable probe */}
+        <line x1={xFor(probe)} x2={xFor(probe)} y1={T} y2={H - B} stroke="#14b8a6" strokeWidth="1" strokeDasharray="3 3" />
+        <line x1={L} x2={W - R} y1={yFor(thrProbe)} y2={yFor(thrProbe)} stroke="#14b8a6" strokeWidth="1" strokeDasharray="3 3" />
+        <circle cx={xFor(probe)} cy={yFor(thrProbe)} r="5" fill="#14b8a6" />
+        <text x={L} y={H - 8} fontSize="9" className="fill-ink-400 dark:fill-ink-500">
+          Attainable throughput (TFLOP/s, log scale)
+        </text>
+        <text
+          x={L + plotW / 2}
+          y={H - 2}
+          textAnchor="middle"
+          fontSize="9"
+          className="fill-ink-400 dark:fill-ink-500"
+        >
+          Arithmetic intensity (FLOP per byte, log scale)
+        </text>
+        <rect
+          data-probe="true"
+          x={L}
+          y={T}
+          width={plotW}
+          height={plotH}
+          fill="transparent"
+          className="cursor-ew-resize"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+        />
+      </svg>
+      <p className="mt-1 text-xs font-mono text-teal-600 dark:text-teal-400">
+        Probe: I = {fmtIntensity(probe)} FLOP/byte &rarr; {fmtTflops(thrProbe)} TFLOP/s ({(utilProbe * 100).toFixed(1)}%
+        of peak)
+      </p>
+
+      {/* Readouts */}
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-lg border border-ink-100 bg-ink-50 p-3 dark:border-ink-800 dark:bg-ink-800/50">
+          <div className="text-xs text-ink-500 dark:text-ink-400">Decode step (batch {batch})</div>
+          <div className="mt-1 font-mono text-sm text-ink-700 dark:text-ink-200">
+            I &asymp; {fmtIntensity(values.idec)} FLOP/byte
+          </div>
+          <div className="font-mono text-sm text-ink-700 dark:text-ink-200">
+            {fmtTflops(values.thrDec)} TFLOP/s = {(values.utilDec * 100).toFixed(1)}% of peak
+          </div>
+          <div className="font-mono text-sm text-ink-700 dark:text-ink-200">
+            {fmtMs(values.tDec)} ms &rarr; {values.tokensPerSec.toFixed(0)} tokens/s
+          </div>
+        </div>
+        <div className="rounded-lg border border-ink-100 bg-ink-50 p-3 dark:border-ink-800 dark:bg-ink-800/50">
+          <div className="text-xs text-ink-500 dark:text-ink-400">Verification pass ({positions} positions per sequence)</div>
+          <div className="mt-1 font-mono text-sm text-ink-700 dark:text-ink-200">
+            I &asymp; {fmtIntensity(values.iver)} FLOP/byte
+          </div>
+          <div className="font-mono text-sm text-ink-700 dark:text-ink-200">
+            {fmtTflops(values.thrVer)} TFLOP/s = {(values.utilVer * 100).toFixed(1)}% of peak
+          </div>
+          <div className="font-mono text-sm text-ink-700 dark:text-ink-200">
+            {fmtMs(values.tVer)} ms &rarr; {values.ratio.toFixed(2)}&times; the decode step
+          </div>
+        </div>
+      </div>
+
+      <p className="mt-4 text-xs leading-relaxed text-ink-500 dark:text-ink-400">
+        {values.ratio < 1.05 ? (
+          <>
+            The verification pass costs &asymp; {values.ratio.toFixed(2)} decode steps (&beta; &asymp; 0): the same{' '}
+            {model.weightBytes / 1e9} GB of weights is streamed once for all {positions} positions, per Chen et
+            al.&rsquo;s conditional-scoring argument. The decode point sits {Math.round(ridge / values.idec)}&times;
+            left of the ridge, so speculative decoding&rsquo;s currency is memory traffic, not FLOPs &mdash; and the
+            draft&rsquo;s own per-token weight bytes are its <em>c</em> in Section 4.
+          </>
+        ) : (
+          <>
+            At this batch &times; (K+1) the verification pass has crossed the ridge and costs {values.ratio.toFixed(2)}
+            &times; a decode step: verification no longer rides for free, which is exactly the &beta; &gt; 0 term of
+            Section 4&rsquo;s cost model.
+          </>
+        )}
+      </p>
+    </div>
+  )
+}

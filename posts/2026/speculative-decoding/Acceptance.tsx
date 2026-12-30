@@ -49,35 +49,52 @@ export function Acceptance() {
 
       {/* Per-token reconstruction bars */}
       <div className="mb-4 space-y-3">
-        {TOKENS.map((token, i) => (
-          <div key={token} className="grid grid-cols-[2rem_3rem_1fr_5rem] items-center gap-3 text-sm">
-            <span className="font-semibold text-ink-800 dark:text-ink-100">{token}</span>
-            <span className="font-mono text-xs text-ink-500 dark:text-ink-400">q = {draft[i].toFixed(2)}</span>
-            <div
-              className="h-7 overflow-hidden rounded-md bg-ink-100 dark:bg-ink-800"
-              role="img"
-              aria-label={`Token ${token}: accepted mass ${accepted[i].toFixed(3)}, correction mass ${correction[i].toFixed(3)}, target probability ${TARGET[i].toFixed(3)}`}
-            >
-              <div className="flex h-full w-full">
+        {TOKENS.map((token, i) => {
+          const q = draft[i]
+          const p = TARGET[i]
+          const acceptanceRatio = q > 0 ? Math.min(1, p / q) : 1
+          const residual = 1 - alpha > 1e-12 ? Math.max(0, p - q) / (1 - alpha) : 0
+          const identity = q * acceptanceRatio + (1 - alpha) * residual
+          return (
+            <div key={token}>
+              <div className="grid grid-cols-[2rem_3rem_1fr_5rem] items-center gap-3 text-sm">
+                <span className="font-semibold text-ink-800 dark:text-ink-100">{token}</span>
+                <span className="font-mono text-xs text-ink-500 dark:text-ink-400">q = {q.toFixed(2)}</span>
                 <div
-                  className="flex h-full items-center justify-center bg-teal-500 text-[10px] font-semibold text-white"
-                  style={{ width: `${(accepted[i] / TARGET[i]) * 100}%` }}
-                  title={`accepted mass ${accepted[i].toFixed(3)}`}
+                  className="h-7 overflow-hidden rounded-md bg-ink-100 dark:bg-ink-800"
+                  role="img"
+                  aria-label={`Token ${token}: accepted mass ${accepted[i].toFixed(3)}, correction mass ${correction[i].toFixed(3)}, target probability ${TARGET[i].toFixed(3)}`}
                 >
-                  {accepted[i] > 0.07 ? accepted[i].toFixed(2) : ''}
+                  <div className="flex h-full w-full">
+                    <div
+                      className="flex h-full items-center justify-center bg-teal-500 text-[10px] font-semibold text-white"
+                      style={{ width: `${(accepted[i] / TARGET[i]) * 100}%` }}
+                      title={`accepted mass ${accepted[i].toFixed(3)}`}
+                    >
+                      {accepted[i] > 0.07 ? accepted[i].toFixed(2) : ''}
+                    </div>
+                    <div
+                      className="flex h-full items-center justify-center bg-violet-500 text-[10px] font-semibold text-white"
+                      style={{ width: `${(correction[i] / TARGET[i]) * 100}%` }}
+                      title={`correction mass ${correction[i].toFixed(3)}`}
+                    >
+                      {correction[i] > 0.07 ? correction[i].toFixed(2) : ''}
+                    </div>
+                  </div>
                 </div>
-                <div
-                  className="flex h-full items-center justify-center bg-violet-500 text-[10px] font-semibold text-white"
-                  style={{ width: `${(correction[i] / TARGET[i]) * 100}%` }}
-                  title={`correction mass ${correction[i].toFixed(3)}`}
-                >
-                  {correction[i] > 0.07 ? correction[i].toFixed(2) : ''}
-                </div>
+                <span className="text-right font-mono text-xs text-ink-700 dark:text-ink-200">p = {TARGET[i].toFixed(2)}</span>
+              </div>
+              <div className="mt-1 grid grid-cols-[2rem_3rem_1fr_5rem] gap-3 font-mono text-[11px] leading-4 text-ink-400 dark:text-ink-500">
+                <span />
+                <span />
+                <span>
+                  a(x) = {acceptanceRatio.toFixed(2)} · r(x) = {residual.toFixed(2)} → q·a + (1−α)·r = {identity.toFixed(2)} = p
+                </span>
+                <span className="text-right" />
               </div>
             </div>
-            <span className="text-right font-mono text-xs text-ink-700 dark:text-ink-200">p = {TARGET[i].toFixed(2)}</span>
-          </div>
-        ))}
+          )
+        })}
       </div>
 
       {/* Legend */}
@@ -94,6 +111,7 @@ export function Acceptance() {
           <span className="inline-block h-2.5 w-2.5 rounded-sm bg-ink-300 dark:bg-ink-600" />
           the full bar is p
         </span>
+        <span className="font-mono">a(x) = min(1, p/q) · r(x) = (p−q)<sup>+</sup>/(1−α)</span>
       </div>
 
       {/* Summary cards */}
@@ -113,9 +131,9 @@ export function Acceptance() {
       </div>
 
       <p className="mt-4 text-xs leading-relaxed text-ink-500 dark:text-ink-400">
-        Takeaway: accepted mass plus correction mass equals p for every token, so the output distribution is
-        exactly the target — only the speed changes. α = Σ min(p, q) = 1 − TV(p, q) is the acceptance you should
-        expect, and it is the overlap of the two distributions, not their argmax agreement.
+        Takeaway: the per-token identity q·a(x) + (1−α)·r(x) = p holds for every token, so the output
+        distribution is exactly the target — only the speed changes. α = Σ min(p, q) = 1 − TV(p, q) is the
+        acceptance you should expect, and it is the overlap of the two distributions, not their argmax agreement.
       </p>
     </div>
   )

@@ -35,6 +35,7 @@ export function DraftLength() {
   const best = rows.reduce((current, row) => (row.speedup > current.speedup ? row : current))
   const firstDecline = rows.find((row) => !row.improves)
   const bestAtBoundary = best.k === 16
+  const speedupBeforeBest = best.k > 1 ? rows[best.k - 2].speedup : 1
 
   const slider = (
     label: string,
@@ -164,13 +165,70 @@ export function DraftLength() {
         })}
       </div>
 
+      {/* Speedup curve */}
+      <svg viewBox="0 0 340 170" className="mt-4 w-full" role="img" aria-label="Modeled speedup versus draft length: the curve peaks once, at the amber point">
+        {(() => {
+          const maxY = Math.max(...rows.map((r) => r.speedup)) * 1.1
+          const xFor = (k: number) => 30 + ((k - 1) / 15) * 290
+          const yFor = (s: number) => 150 - (s / maxY) * 130
+          const points = rows.map((r) => `${xFor(r.k)},${yFor(r.speedup)}`).join(' ')
+          return (
+            <>
+              <line x1={30} y1={150} x2={320} y2={150} stroke="currentColor" strokeOpacity={0.25} />
+              <line x1={30} y1={150} x2={30} y2={20} stroke="currentColor" strokeOpacity={0.25} />
+              {rows.map((r) => (
+                <circle
+                  key={r.k}
+                  cx={xFor(r.k)}
+                  cy={yFor(r.speedup)}
+                  r={r.k === best.k ? 4.5 : r.k === firstDecline?.k ? 4 : 2.5}
+                  fill={r.k === best.k ? '#f59e0b' : r.k === firstDecline?.k ? '#8b5cf6' : '#14b8a6'}
+                />
+              ))}
+              <polyline points={points} fill="none" stroke="#0f766e" strokeWidth={1.5} />
+              <text x={320} y={163} textAnchor="end" fontSize={9} fill="currentColor" opacity={0.5}>
+                draft length K
+              </text>
+              <text x={18} y={28} textAnchor="middle" fontSize={9} fill="currentColor" opacity={0.5} transform="rotate(-90 18 28)">
+                modeled speedup
+              </text>
+            </>
+          )
+        })()}
+      </svg>
+
+      {/* Derivation */}
+      <details className="mt-4 rounded-lg border border-ink-100 bg-ink-50 p-3 text-sm dark:border-ink-800 dark:bg-ink-800/50">
+        <summary className="cursor-pointer select-none font-medium text-ink-700 dark:text-ink-200">
+          Where the marginal rule comes from
+        </summary>
+        <div className="mt-2 space-y-1.5 text-xs leading-relaxed text-ink-500 dark:text-ink-400">
+          <p>
+            N<sub>K</sub> = N<sub>K−1</sub> + α<sup>K</sup> and D<sub>K</sub> = D<sub>K−1</sub> + (c + β), so S<sub>K</sub> is a
+            weighted average of the previous average S<sub>K−1</sub> and the new position's marginal ratio
+            α<sup>K</sup>/(c + β):
+          </p>
+          <p className="font-mono">
+            S<sub>K</sub> = (D<sub>K−1</sub>·S<sub>K−1</sub> + (c + β)·α<sup>K</sup>/(c + β)) / (D<sub>K−1</sub> + (c + β))
+          </p>
+          <p>
+            The average rises exactly when the new piece beats the current average: α<sup>K</sup>/(c + β) &gt; S<sub>K−1</sub>.
+            Since the next marginal ratio is α times smaller, one failure means every later position fails too — a
+            single peak, so stopping at the first non-improving K is safe under constant α and constant cost.
+          </p>
+        </div>
+      </details>
+
       <p className="mt-4 text-xs leading-relaxed text-ink-500 dark:text-ink-400">
         Takeaway: add draft position K only while α<sup>K</sup>/(c + β) exceeds the previous average S<sub>K−1</sub>;
         under constant α and constant cost the speedup curve peaks once, so you can stop at the first
         non-improving length. {firstDecline
           ? `Here that length is K = ${firstDecline.k} (violet).`
           : 'Speedup still rises through K = 16.'}
-        {' '}The best tested length is K = {best.k} (amber).{bestAtBoundary ? ' The optimum sits at the search boundary — extend the range before trusting it.' : ''}
+        {' '}The best tested length is K = {best.k} (amber), where the marginal {best.marginal.toFixed(3)} still beats
+        the previous average S<sub>K−1</sub> = {speedupBeforeBest.toFixed(2)}×
+        {firstDecline ? ` — at K = ${firstDecline.k} it has fallen to ${firstDecline.marginal.toFixed(3)}` : ''}.
+        {bestAtBoundary ? ' The optimum sits at the search boundary — extend the range before trusting it.' : ''}
         {best.speedup <= 1 ? ' The model predicts no benefit over the baseline; do not speculate under these parameters.' : ''}
       </p>
     </div>
