@@ -1,0 +1,158 @@
+---
+title: "Speculative Decoding: Faster Generation, Same Distribution"
+slug: speculative-decoding
+date: "2026-12-30"
+summary: "Why speculative decoding is exact, and a one-line rule for when one more draft token stops paying off."
+tags:
+  - inference
+  - llm
+  - speculative-decoding
+authors:
+  - name: Aklilu Abera
+    github: Aklilu27
+publishOnZeroShotMind: true
+---
+
+import Acceptance from './Acceptance'
+import DraftLength from './DraftLength'
+import Mixture from './Mixture'
+
+Speculative decoding lets a small **draft model** propose tokens that a large **target model** verifies together. The central point of this post: the draft model never changes *what* you sample, only *how fast*, and there is a simple test for when drafting one more token makes things slower.
+
+## The algorithm
+
+The draft $q$ proposes $K$ tokens. The target $p$ scores them in one pass. Going left to right, accept token $x$ with probability $\min(1, p(x)/q(x))$. At the first rejection, sample a replacement from
+
+$$r(x) = \frac{\max(0,\ p(x) - q(x))}{\sum_y \max(0,\ p(y) - q(y))}$$
+
+and discard the rest. Both distributions are conditioned on the same prefix.
+
+## Why it is exact
+
+A token is emitted either by acceptance, with probability $\min(p(x), q(x))$, or by correction. The total rejection probability is
+
+$$1 - \sum_y \min(p(y), q(y)) = \sum_y \max(0,\ p(y) - q(y))$$
+
+which cancels the denominator of $r$. Therefore
+
+$$P(x) = \min(p(x), q(x)) + \max(0,\ p(x) - q(x)) = p(x)$$
+
+The same sum gives the expected acceptance rate at a position: $\alpha = \sum_x \min(p(x), q(x)) = 1 - \mathrm{TV}(p, q)$, where TV is total variation distance.
+
+<Acceptance />
+
+## When does one more draft token help?
+
+Model each draft as accepted with the same independent probability $\alpha$. A round emits $N_K$ tokens on average, counting the correction or bonus token:
+
+$$N_K = \sum_{i=0}^{K} \alpha^i$$
+
+Measure cost in target steps. Let $c$ be the cost of one draft token and $\beta$ the extra verification cost per drafted token. A round costs $D_K = 1 + K(c + \beta)$, so the speedup is $S_K = N_K / D_K$.
+
+Going from $K-1$ to $K$ adds $\alpha^K$ tokens and $c + \beta$ cost. A ratio rises only if the added part beats the current ratio:
+
+$$S_K > S_{K-1} \iff \frac{\alpha^K}{c + \beta} > S_{K-1}$$
+
+Two consequences follow.
+
+- **First token:** since $S_0 = 1$, drafting helps at all only if $\alpha > c + \beta$.
+- **One peak:** once the test fails, it keeps failing. $S_K$ then lies at or above $\alpha^K/(c+\beta)$, which exceeds $\alpha^{K+1}/(c+\beta)$. You can stop at the first $K$ that does not help.
+
+### Worked example
+
+Take $\alpha = 0.8$, $c = 0.05$, $\beta = 0$.
+
+| $K$ | $N_K$ | $D_K$ | $S_K$ |
+|---|---|---|---|
+| 1 | 1.80 | 1.05 | 1.71 |
+| 4 | 3.36 | 1.20 | 2.80 |
+| 8 | 4.33 | 1.40 | 3.09 |
+| 12 | 4.73 | 1.60 | 2.95 |
+
+*Table 1: Speedup rises, peaks and then falls.*
+
+<DraftLength />
+
+## Check the token count
+
+This simulates the acceptance process and compares it with $N_K$.
+
+```python
+import random
+
+random.seed(0)
+a, K, n = 0.8, 4, 200_000
+
+def round_tokens():
+    accepted = 0
+    while accepted < K and random.random() < a:
+        accepted += 1
+    return accepted + 1
+
+print(sum(round_tokens() for _ in range(n)) / n)
+print(sum(a**i for i in range(K + 1)))  # 3.3616
+```
+
+## Why one average acceptance rate misleads
+
+Suppose some rounds are easy and others hard, with $\alpha$ fixed within a round. Each term $\alpha^i$ is convex for $i \ge 1$, so Jensen's inequality gives
+
+$$E[N_K(\alpha)] \ge N_K(E[\alpha])$$
+
+with strict inequality when $\alpha$ varies and $K \ge 2$. Planning with the mean **underestimates** tokens per round, and the error grows with $K$.
+
+Take half the rounds at $\alpha = 0.95$ and half at $0.65$, with $c = 0.05$ and $K = 8$. The mean predicts $4.33$ tokens and a $3.09\times$ speedup. The mix yields $5.10$ tokens and $3.64\times$. So log acceptance by request type, not just one global number.
+
+<Mixture />
+
+## A complete implementation
+
+This runs the whole algorithm on a toy language model in which the next token depends on the previous one. It then checks two-step output frequencies against the target.
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(1)
+P = np.array([[.6, .3, .1], [.2, .5, .3], [.3, .2, .5]])  # target
+Q = np.array([[.3, .4, .3], [.3, .4, .3], [.5, .2, .3]])  # draft
+
+def speculative_round(last, K=4):
+    draft, x = [], last
+    for _ in range(K):
+        nxt = rng.choice(3, p=Q[x])
+        draft.append((x, nxt))
+        x = nxt
+    out = []
+    for prev, tok in draft:  # one batched target pass in a real system
+        p, q = P[prev], Q[prev]
+        if rng.random() < min(1, p[tok] / q[tok]):
+            out.append(tok)
+            continue
+        r = np.maximum(p - q, 0)
+        out.append(rng.choice(3, p=r / r.sum()))
+        return out
+    out.append(rng.choice(3, p=P[x]))  # bonus token
+    return out
+
+counts = np.zeros(3)
+for _ in range(100_000):
+    out = []
+    while len(out) < 2:
+        out += speculative_round(out[-1] if out else 0)
+    counts[out[1]] += 1
+
+print(counts / counts.sum())
+print((P @ P)[0])  # exact two-step distribution
+```
+
+## Where the model breaks
+
+- **Acceptance is not constant.** It varies by position and prompt, and errors can cluster. Measure it on your own traffic.
+- **Verification is not always flat.** The extra cost $\beta$ depends on hardware, sequence length and batch size.
+- **Latency is not throughput.** With large serving batches there may be little spare compute, so drafting can reduce total throughput.
+- **Memory.** The draft model and its cache need space too.
+
+## References
+
+- Leviathan, Kalman and Matias, [Fast Inference from Transformers via Speculative Decoding](https://arxiv.org/abs/2211.17192)
+- Chen et al., [Accelerating Large Language Model Decoding with Speculative Sampling](https://arxiv.org/abs/2302.01318)
