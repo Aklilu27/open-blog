@@ -81,7 +81,7 @@ function check(name, actual, expected, tol = 0.002) {
   setRange(container, 'Extra verification cost β', 0.3)
   text = container.textContent
   assert.ok(text.includes('0.58'), 'S_1 = 0.58 shown at alpha=0.05, d=0.8')
-  assert.ok(text.includes('do not speculate'), 'no-benefit warning shown')
+  assert.ok(text.includes('No speculation: K = 0 is optimal'), 'no-benefit warning shown')
 
   // alpha max, c max, beta max -> d=0.8, alpha=0.99: benefit exists, best near 1
   setRange(container, 'Acceptance probability α', 0.99)

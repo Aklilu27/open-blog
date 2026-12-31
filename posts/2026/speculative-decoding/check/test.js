@@ -90,7 +90,7 @@ function check(name, actual, expected, tol = 0.001) {
   // d = 0.8 > alpha: no benefit at all; S_1 = 1.5/1.8 = 0.833
   text = container.textContent
   assert.ok(text.includes('0.83'), 'S_1 = 0.83 shown when d > alpha')
-  assert.ok(text.includes('do not speculate'), 'no-benefit warning shown')
+  assert.ok(text.includes('No speculation: K = 0 is optimal'), 'no-benefit warning shown')
 
   setRange(container, 'Acceptance probability α', 0.99)
   setRange(container, 'Draft cost c', 0.01)
@@ -186,7 +186,7 @@ function check(name, actual, expected, tol = 0.001) {
   // physical feasibility: one GPU cannot hold the 70B weights
   setRange(container, 'GPU count, tensor-parallel', 1)
   text = container.textContent
-  assert.ok(text.includes('does not fit'), '70B on one GPU flagged as not fitting')
+  assert.ok(text.includes('exceeds physical GPU HBM'), '70B on one GPU flagged as not fitting')
   assert.ok(text.includes('140 GB'), '140 GB per GPU shown when N=1')
   setRange(container, 'GPU count, tensor-parallel', 8)
 
