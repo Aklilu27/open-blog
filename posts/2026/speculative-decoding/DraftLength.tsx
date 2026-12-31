@@ -20,7 +20,18 @@ export function DraftLength() {
   const incrementalCost = draftCost + verifyCost
 
   const rows = useMemo<Row[]>(() => {
-    const result: Row[] = []
+    const result: Row[] = [
+      {
+        k: 0,
+        tokens: 1,
+        cost: 1,
+        speedup: 1,
+        benefit: 0,
+        marginalCost: 0,
+        marginal: 0,
+        improves: false,
+      },
+    ]
     let expectedTokens = 1
     let previousSpeedup = 1
     for (let k = 1; k <= 16; k++) {
@@ -45,9 +56,9 @@ export function DraftLength() {
   }, [alpha, incrementalCost])
 
   const best = rows.reduce((current, row) => (row.speedup > current.speedup ? row : current))
-  const firstDecline = rows.find((row) => !row.improves)
+  const firstDecline = rows.find((row) => row.k >= 1 && !row.improves)
   const bestAtBoundary = best.k === 16
-  const speedupBeforeBest = best.k > 1 ? rows[best.k - 2].speedup : 1
+  const speedupBeforeBest = best.k > 0 ? rows[best.k - 1].speedup : 1
 
   const slider = (
     label: string,
@@ -119,53 +130,54 @@ export function DraftLength() {
           Marginal anatomy at the optimum
         </div>
         <div className="space-y-1 text-xs leading-relaxed text-ink-600 dark:text-ink-300">
-          <p>
-            Adding position K = {best.k} gains ΔN = α<sup>{best.k}</sup> = {best.benefit.toFixed(3)} expected tokens at
-            marginal cost ΔD = c + β = {best.marginalCost.toFixed(2)} target-step units.
-          </p>
-          <div className="space-y-1.5 pt-1">
-            <div>
-              <div className="mb-0.5 flex justify-between font-mono">
-                <span>marginal ΔN/ΔD</span>
-                <span>{best.marginal.toFixed(3)}</span>
+          {best.k === 0 ? (
+            <p className="font-semibold text-amber-700 dark:text-amber-300">
+              No speculation: K = 0 is optimal. Since α = {alpha.toFixed(2)} &le; c + β ={' '}
+              {incrementalCost.toFixed(2)}, even the first draft token (marginal {rows[1].marginal.toFixed(3)}) fails
+              to beat the 1.00× baseline.
+            </p>
+          ) : (
+            <>
+              <p>
+                Adding position K = {best.k} gains ΔN = α<sup>{best.k}</sup> = {best.benefit.toFixed(3)} expected tokens at
+                marginal cost ΔD = c + β = {best.marginalCost.toFixed(2)} target-step units.
+              </p>
+              <div className="space-y-1.5 pt-1">
+                <div>
+                  <div className="mb-0.5 flex justify-between font-mono">
+                    <span>marginal ΔN/ΔD</span>
+                    <span>{best.marginal.toFixed(3)}</span>
+                  </div>
+                  <div className="h-2.5 overflow-hidden rounded bg-ink-100 dark:bg-ink-800">
+                    <div className="h-full rounded bg-teal-500" style={{ width: '100%' }} />
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-0.5 flex justify-between font-mono">
+                    <span>previous average S<sub>K−1</sub></span>
+                    <span>{speedupBeforeBest.toFixed(2)}×</span>
+                  </div>
+                  <div className="h-2.5 overflow-hidden rounded bg-ink-100 dark:bg-ink-800">
+                    <div
+                      className="h-full rounded bg-amber-500"
+                      style={{ width: `${Math.min(100, (speedupBeforeBest / Math.max(best.marginal, 1e-9)) * 100)}%` }}
+                    />
+                  </div>
+                </div>
               </div>
-              <div className="h-2.5 overflow-hidden rounded bg-ink-100 dark:bg-ink-800">
-                <div className="h-full rounded bg-teal-500" style={{ width: '100%' }} />
-              </div>
-            </div>
-            <div>
-              <div className="mb-0.5 flex justify-between font-mono">
-                <span>previous average S<sub>K−1</sub></span>
-                <span>{speedupBeforeBest.toFixed(2)}×</span>
-              </div>
-              <div className="h-2.5 overflow-hidden rounded bg-ink-100 dark:bg-ink-800">
-                <div
-                  className="h-full rounded bg-amber-500"
-                  style={{ width: `${Math.min(100, (speedupBeforeBest / Math.max(best.marginal, 1e-9)) * 100)}%` }}
-                />
-              </div>
-            </div>
-          </div>
-          <p className="pt-1">
-            {best.marginal > speedupBeforeBest ? (
-              <>
+              <p className="pt-1">
                 The marginal {best.marginal.toFixed(3)} beats the previous average S<sub>{best.k - 1}</sub> ={' '}
                 {speedupBeforeBest.toFixed(2)}×, so the average rises to {best.speedup.toFixed(2)}×.
-              </>
-            ) : (
-              <>
-                The marginal {best.marginal.toFixed(3)} falls short of the previous average{' '}
-                {speedupBeforeBest.toFixed(2)}×, so no draft position improves on the baseline.
-              </>
-            )}
-            {firstDecline && firstDecline.k === best.k + 1 ? (
-              <>
-                {' '}
-                One position later (K = {firstDecline.k}) the marginal drops to {firstDecline.marginal.toFixed(3)} and
-                the average begins to fall.
-              </>
-            ) : null}
-          </p>
+                {firstDecline && firstDecline.k === best.k + 1 ? (
+                  <>
+                    {' '}
+                    One position later (K = {firstDecline.k}) the marginal drops to {firstDecline.marginal.toFixed(3)} and
+                    the average begins to fall.
+                  </>
+                ) : null}
+              </p>
+            </>
+          )}
         </div>
       </div>
 
@@ -202,8 +214,8 @@ export function DraftLength() {
                   <td className="py-1.5 pr-2 text-ink-600 dark:text-ink-300">{row.benefit.toFixed(3)}</td>
                   <td className="py-1.5 pr-2 text-ink-600 dark:text-ink-300">{row.marginalCost.toFixed(2)}</td>
                   <td className="py-1.5 pr-2 text-ink-600 dark:text-ink-300">{row.marginal.toFixed(3)}</td>
-                  <td className={`py-1.5 ${row.improves ? 'text-teal-600 dark:text-teal-400' : 'text-violet-600 dark:text-violet-400'}`}>
-                    {row.improves ? 'add K' : 'stop'}
+                  <td className={`py-1.5 ${row.k === 0 ? 'text-ink-400 dark:text-ink-500' : row.improves ? 'text-teal-600 dark:text-teal-400' : 'text-violet-600 dark:text-violet-400'}`}>
+                    {row.k === 0 ? 'baseline' : row.improves ? 'add K' : 'stop'}
                   </td>
                 </tr>
               )
@@ -241,7 +253,7 @@ export function DraftLength() {
       <svg viewBox="0 0 340 170" className="mt-4 w-full" role="img" aria-label="Modeled speedup versus draft length: the curve peaks once, at the amber optimum marked K*">
         {(() => {
           const maxY = Math.max(...rows.map((r) => r.speedup)) * 1.1
-          const xFor = (k: number) => 30 + ((k - 1) / 15) * 290
+          const xFor = (k: number) => 30 + (k / 16) * 290
           const yFor = (s: number) => 150 - (s / maxY) * 130
           const points = rows.map((r) => `${xFor(r.k)},${yFor(r.speedup)}`).join(' ')
           return (
@@ -312,16 +324,24 @@ export function DraftLength() {
       </details>
 
       <p className="mt-4 text-xs leading-relaxed text-ink-500 dark:text-ink-400">
-        Takeaway: add draft position K only while α<sup>K</sup>/(c + β) exceeds the previous average S<sub>K−1</sub>;
-        under constant α and constant cost the speedup curve peaks once, so you can stop at the first
-        non-improving length. {firstDecline
-          ? `Here that length is K = ${firstDecline.k} (violet).`
-          : 'Speedup still rises through K = 16.'}
-        {' '}The best tested length is K = {best.k} (amber), where the marginal {best.marginal.toFixed(3)} still beats
-        the previous average S<sub>K−1</sub> = {speedupBeforeBest.toFixed(2)}×
-        {firstDecline ? ` — at K = ${firstDecline.k} it has fallen to ${firstDecline.marginal.toFixed(3)}` : ''}.
-        {bestAtBoundary ? ' The optimum sits at the search boundary — extend the range before trusting it.' : ''}
-        {best.speedup <= 1 ? ' The model predicts no benefit over the baseline; do not speculate under these parameters.' : ''}
+        {best.k === 0 ? (
+          <>
+            Takeaway: <strong>No speculation: K = 0 is optimal.</strong> Since α ({alpha.toFixed(2)}) &le; c + β (
+            {incrementalCost.toFixed(2)}), drafting any tokens reduces modeled speedup below the 1.00× baseline.
+          </>
+        ) : (
+          <>
+            Takeaway: add draft position K only while α<sup>K</sup>/(c + β) exceeds the previous average S<sub>K−1</sub>;
+            under constant α and constant cost the speedup curve peaks once, so you can stop at the first
+            non-improving length. {firstDecline
+              ? `Here that length is K = ${firstDecline.k} (violet).`
+              : 'Speedup still rises through K = 16.'}
+            {' '}The best tested length is K = {best.k} (amber), where the marginal {best.marginal.toFixed(3)} still beats
+            the previous average S<sub>K−1</sub> = {speedupBeforeBest.toFixed(2)}×
+            {firstDecline ? ` — at K = ${firstDecline.k} it has fallen to ${firstDecline.marginal.toFixed(3)}` : ''}.
+            {bestAtBoundary ? ' The optimum sits at the search boundary — extend the range before trusting it.' : ''}
+          </>
+        )}
       </p>
     </div>
   )

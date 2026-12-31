@@ -13,11 +13,32 @@ const GPUS = [
 // fp16 weight bytes per token-position and per-token KV bytes, matching the
 // model classes in the article's H100 worked example (Mistral-7B-class and
 // Llama-3-70B-class KV sizes). With N-way tensor parallelism each GPU holds
-// 1/N of the weights and 1/N of the KV heads.
+// 1/N of the weights and, when N divides kvHeads, 1/N of the KV heads.
 const MODELS = [
-  { id: '7b', name: '7B parameters (14 GB fp16)', weightBytes: 14e9, kvBytes: 131072 },
-  { id: '70b', name: '70B parameters (140 GB fp16)', weightBytes: 140e9, kvBytes: 327680 },
+  {
+    id: '7b',
+    name: '7B parameters (14 GB fp16)',
+    weightBytes: 14e9,
+    kvBytes: 131072,
+    kvHeads: 8,
+    draftWeightBytes: 0,
+    draftKvBytes: 0,
+    draftLabel: 'no separate draft modeled',
+  },
+  {
+    id: '70b',
+    name: '70B parameters (140 GB fp16)',
+    weightBytes: 140e9,
+    kvBytes: 327680,
+    kvHeads: 8,
+    draftWeightBytes: 14e9,
+    draftKvBytes: 131072,
+    draftLabel: '7B draft (14 GB fp16)',
+  },
 ]
+
+const MEMORY_SAFETY_MARGIN = 0.1 // 10% HBM reserve for runtime/fragmentation
+const BASE_WORKSPACE_BYTES = 2e9 // conservative static activation/workspace estimate per GPU
 
 const CONTEXTS = [
   { id: 512, name: '512' },
@@ -79,11 +100,24 @@ export function Roofline() {
   const positions = draftLength + 1
 
   const values = useMemo(() => {
-    // Tensor parallelism: each GPU holds 1/N of the weights and 1/N of the KV
-    // heads. FLOPs and bytes below are PER GPU; every GPU works in parallel.
+    // Tensor parallelism: each GPU holds 1/N of the weights and (ideally) 1/N
+    // of the KV heads. FLOPs and bytes below are PER GPU; every GPU works in
+    // parallel. Linear-layer FLOPs only: 2 * P * tokens per GPU.
     const weightsPerGpu = model.weightBytes / gpuCount
     const kvPerGpu = model.kvBytes / gpuCount
-    const fits = weightsPerGpu <= gpu.memoryBytes
+    const kvHeadsValid = model.kvHeads % gpuCount === 0
+
+    // Memory budget per GPU (target + optional draft + KV + workspace + margin)
+    const targetKvPerGpu = batch * context * kvPerGpu
+    const draftWeightsPerGpu = model.draftWeightBytes / gpuCount
+    const draftKvPerGpu = (batch * context * model.draftKvBytes) / gpuCount
+    const workspacePerGpu = BASE_WORKSPACE_BYTES
+    const totalEstimatedMemory =
+      weightsPerGpu + targetKvPerGpu + draftWeightsPerGpu + draftKvPerGpu + workspacePerGpu
+    const usableMemoryBytes = gpu.memoryBytes * (1 - MEMORY_SAFETY_MARGIN)
+    const weightsFit = weightsPerGpu <= gpu.memoryBytes
+    const totalFits = totalEstimatedMemory <= usableMemoryBytes
+    const fitsRawHbm = totalEstimatedMemory <= gpu.memoryBytes
 
     // Decode: batch B generates one new token per sequence. Each sequence's
     // attention re-reads the KV entries of its whole existing context L.
@@ -109,7 +143,16 @@ export function Roofline() {
     return {
       weightsPerGpu,
       kvPerGpu,
-      fits,
+      targetKvPerGpu,
+      draftWeightsPerGpu,
+      draftKvPerGpu,
+      workspacePerGpu,
+      totalEstimatedMemory,
+      usableMemoryBytes,
+      weightsFit,
+      totalFits,
+      fitsRawHbm,
+      kvHeadsValid,
       idec,
       iver,
       thrDec,
@@ -180,12 +223,12 @@ export function Roofline() {
 
   return (
     <div className="my-8 rounded-xl border border-ink-200 bg-white p-6 dark:border-ink-700 dark:bg-ink-900">
-      <h3 className="mt-0 mb-1 text-base font-semibold">Where decode and verification sit on the GPU roofline</h3>
+      <h3 className="mt-0 mb-1 text-base font-semibold">Target-model decode vs. verification on the GPU roofline</h3>
       <p className="mb-4 text-sm text-ink-500 dark:text-ink-400">
-        The attainable throughput is min(peak, W&middot;I), per GPU under tensor parallelism. Move the GPU count,
-        model, batch, draft length, and context length and watch the operating points slide; drag the crosshair on
-        the plot to probe any arithmetic intensity. Latency readouts are idealized roofline estimates: tensor-parallel
-        all-reduce and other communication overhead are not modeled.
+        Simplified linear-layer roofline (2&middot;P&middot;tokens FLOPs; attention FLOPs excluded while KV-cache reads
+        are included). Attainable throughput is min(peak, W&middot;I) per GPU under tensor parallelism. This chart
+        compares target decode against target verification (the &beta; term) &mdash; not end-to-end speculative
+        speedup, since draft-model execution cost (<em>c</em>), all-reduce, and launch overhead are excluded.
       </p>
 
       {/* Controls */}
@@ -298,11 +341,31 @@ export function Roofline() {
         </div>
       </div>
 
-      {/* Physical feasibility */}
-      <p className={`mb-3 text-xs font-mono ${values.fits ? 'text-teal-600 dark:text-teal-400' : 'text-red-600 dark:text-red-400'}`}>
-        {values.fits ? '✓' : '✗'} {fmtGB(values.weightsPerGpu)} of weights per GPU
-        {values.fits ? ` (fits ${fmtGB(gpu.memoryBytes)} HBM, + ${fmtGB(context * values.kvPerGpu)} KV per sequence at this context)` : ` does not fit ${fmtGB(gpu.memoryBytes)} HBM — raise the GPU count or pick a smaller model`}
-      </p>
+      {/* Physical feasibility: full per-GPU memory budget */}
+      <div className="mb-3 rounded-lg border border-ink-100 bg-ink-50 p-3 text-xs font-mono dark:border-ink-800 dark:bg-ink-800/50">
+        <div className={values.weightsFit ? 'text-teal-600 dark:text-teal-400' : 'text-red-600 dark:text-red-400'}>
+          {values.weightsFit ? '✓' : '✗'} Target weights fit: {fmtGB(values.weightsPerGpu)} / {fmtGB(gpu.memoryBytes)} HBM per GPU
+        </div>
+        <div className={`mt-1 ${values.totalFits ? 'text-teal-600 dark:text-teal-400' : 'text-red-600 dark:text-red-400'}`}>
+          {values.totalFits ? '✓' : '⚠'} Total est. memory: {fmtGB(values.totalEstimatedMemory)} / {fmtGB(values.usableMemoryBytes)} usable ({fmtGB(gpu.memoryBytes)} minus {Math.round(MEMORY_SAFETY_MARGIN * 100)}% safety margin)
+        </div>
+        <div className="mt-1 text-ink-500 dark:text-ink-400">
+          Breakdown per GPU: target weights {fmtGB(values.weightsPerGpu)} + target KV {fmtGB(values.targetKvPerGpu)} +
+          draft weights {fmtGB(values.draftWeightsPerGpu)} + draft KV {fmtGB(values.draftKvPerGpu)} + workspace {fmtGB(values.workspacePerGpu)} ({model.draftLabel})
+        </div>
+        {!values.totalFits && (
+          <div className="mt-1.5 font-sans text-red-600 dark:text-red-400">
+            {values.fitsRawHbm
+              ? 'Warning: estimated memory leaves less than the 10% safety margin — reduce batch, context, or raise GPU count.'
+              : 'Warning: estimated memory exceeds physical GPU HBM — this configuration will OOM.'}
+          </div>
+        )}
+        {!values.kvHeadsValid && (
+          <div className="mt-1.5 font-sans text-amber-700 dark:text-amber-400">
+            Warning: {gpuCount} GPUs does not evenly divide {model.kvHeads} KV heads; per-GPU KV sharding below is idealized (real TP setups replicate KV heads or use uneven splits).
+          </div>
+        )}
+      </div>
 
       {/* Plot */}
       <svg
