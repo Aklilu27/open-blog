@@ -184,8 +184,8 @@ export function DraftLength() {
       </div>
 
       {/* Modeled speedup per draft length */}
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[680px] text-xs font-mono">
+      <div className="overflow-x-auto sm:overflow-x-visible">
+        <table className="w-full text-xs font-mono">
           <thead>
             <tr className="border-b border-ink-100 text-left text-ink-400 dark:border-ink-800 dark:text-ink-500">
               <th className="py-2 pr-2 font-medium">K</th>
