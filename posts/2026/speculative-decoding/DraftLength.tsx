@@ -61,6 +61,7 @@ export function DraftLength() {
   const speedupBeforeBest = best.k > 0 ? rows[best.k - 1].speedup : 1
 
   const slider = (
+    id: string,
     label: string,
     value: number,
     min: number,
@@ -70,13 +71,14 @@ export function DraftLength() {
     unit: string
   ) => (
     <div className="mb-4">
-      <label className="mb-1 flex justify-between text-sm font-medium">
+      <label htmlFor={id} className="mb-1 flex justify-between text-sm font-medium">
         <span>{label}</span>
         <span className="font-mono text-teal-600 dark:text-teal-400">
           {value.toFixed(2)} {unit}
         </span>
       </label>
       <input
+        id={id}
         aria-label={label}
         type="range"
         min={min}
@@ -98,9 +100,9 @@ export function DraftLength() {
         α<sup>K</sup>/(c + β) exceeds the speedup already achieved.
       </p>
 
-      {slider('Acceptance probability α', alpha, 0.05, 0.99, 0.01, setAlpha, 'probability')}
-      {slider('Draft cost c', draftCost, 0.01, 0.5, 0.01, setDraftCost, 'target-step units/token')}
-      {slider('Extra verification cost β', verifyCost, 0, 0.3, 0.01, setVerifyCost, 'target-step units/token')}
+      {slider('draft-length-alpha', 'Acceptance probability α', alpha, 0.05, 0.99, 0.01, setAlpha, 'probability')}
+      {slider('draft-length-c', 'Draft cost c', draftCost, 0.01, 0.5, 0.01, setDraftCost, 'target-step units/token')}
+      {slider('draft-length-beta', 'Extra verification cost β', verifyCost, 0, 0.3, 0.01, setVerifyCost, 'target-step units/token')}
 
       {/* Summary cards */}
       <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">

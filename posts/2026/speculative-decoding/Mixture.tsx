@@ -100,11 +100,12 @@ export function Mixture() {
 
       {/* Controls */}
       <div className="mb-4">
-        <label className="mb-1 flex justify-between text-sm font-medium">
+        <label htmlFor="mixture-gap" className="mb-1 flex justify-between text-sm font-medium">
           <span>Acceptance gap between classes g</span>
           <span className="font-mono text-teal-600 dark:text-teal-400">{gap.toFixed(2)} probability</span>
         </label>
         <input
+          id="mixture-gap"
           aria-label="Acceptance gap between classes, probability"
           type="range"
           min={0}
@@ -116,13 +117,14 @@ export function Mixture() {
         />
       </div>
       <div className="mb-4">
-        <label className="mb-1 flex justify-between text-sm font-medium">
+        <label htmlFor="mixture-share" className="mb-1 flex justify-between text-sm font-medium">
           <span>Easy-request share w</span>
           <span className="font-mono text-teal-600 dark:text-teal-400">
             {Math.round(share * 100)}% easy · {Math.round((1 - share) * 100)}% hard
           </span>
         </label>
         <input
+          id="mixture-share"
           aria-label="Easy-request share, percent"
           type="range"
           min={10}
@@ -139,11 +141,12 @@ export function Mixture() {
         />
       </div>
       <div className="mb-4">
-        <label className="mb-1 flex justify-between text-sm font-medium">
+        <label htmlFor="mixture-draft-length" className="mb-1 flex justify-between text-sm font-medium">
           <span>Draft length K</span>
           <span className="font-mono text-teal-600 dark:text-teal-400">{draftLength} tokens</span>
         </label>
         <input
+          id="mixture-draft-length"
           aria-label="Draft length, tokens"
           type="range"
           min={1}
@@ -155,11 +158,12 @@ export function Mixture() {
         />
       </div>
       <div className="mb-5">
-        <label className="mb-1 flex justify-between text-sm font-medium">
+        <label htmlFor="mixture-cost" className="mb-1 flex justify-between text-sm font-medium">
           <span>Incremental cost c + β</span>
           <span className="font-mono text-teal-600 dark:text-teal-400">{incrementalCost.toFixed(2)} target-step units/token</span>
         </label>
         <input
+          id="mixture-cost"
           aria-label="Incremental draft and verification cost, target-step units per token"
           type="range"
           min={0.01}

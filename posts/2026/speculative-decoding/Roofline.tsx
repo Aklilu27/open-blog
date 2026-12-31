@@ -234,11 +234,12 @@ export function Roofline() {
       {/* Controls */}
       <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <label className="mb-1 flex justify-between text-sm font-medium">
+          <label htmlFor="roofline-gpu" className="mb-1 flex justify-between text-sm font-medium">
             <span>GPU</span>
             <span className="font-mono text-teal-600 dark:text-teal-400">{gpu.name}</span>
           </label>
           <select
+            id="roofline-gpu"
             aria-label="GPU"
             value={gpuId}
             onChange={(event) => {
@@ -256,11 +257,12 @@ export function Roofline() {
           </select>
         </div>
         <div>
-          <label className="mb-1 flex justify-between text-sm font-medium">
+          <label htmlFor="roofline-model" className="mb-1 flex justify-between text-sm font-medium">
             <span>Model</span>
             <span className="font-mono text-teal-600 dark:text-teal-400">{model.weightBytes / 1e9} GB fp16</span>
           </label>
           <select
+            id="roofline-model"
             aria-label="Model size"
             value={modelId}
             onChange={(event) => setModelId(event.target.value)}
@@ -274,11 +276,12 @@ export function Roofline() {
           </select>
         </div>
         <div>
-          <label className="mb-1 flex justify-between text-sm font-medium">
+          <label htmlFor="roofline-gpu-count" className="mb-1 flex justify-between text-sm font-medium">
             <span>GPU count (tensor parallel)</span>
             <span className="font-mono text-teal-600 dark:text-teal-400">{gpuCount} GPUs</span>
           </label>
           <input
+            id="roofline-gpu-count"
             aria-label="GPU count, tensor-parallel"
             type="range"
             min={1}
@@ -290,11 +293,12 @@ export function Roofline() {
           />
         </div>
         <div>
-          <label className="mb-1 flex justify-between text-sm font-medium">
+          <label htmlFor="roofline-context" className="mb-1 flex justify-between text-sm font-medium">
             <span>Context length L</span>
             <span className="font-mono text-teal-600 dark:text-teal-400">{context} tokens</span>
           </label>
           <select
+            id="roofline-context"
             aria-label="Context length"
             value={context}
             onChange={(event) => setContext(Number(event.target.value))}
@@ -308,11 +312,12 @@ export function Roofline() {
           </select>
         </div>
         <div>
-          <label className="mb-1 flex justify-between text-sm font-medium">
+          <label htmlFor="roofline-batch" className="mb-1 flex justify-between text-sm font-medium">
             <span>Batch size B</span>
             <span className="font-mono text-teal-600 dark:text-teal-400">{batch} sequences</span>
           </label>
           <input
+            id="roofline-batch"
             aria-label="Batch size, sequences"
             type="range"
             min={1}
@@ -324,11 +329,12 @@ export function Roofline() {
           />
         </div>
         <div>
-          <label className="mb-1 flex justify-between text-sm font-medium">
+          <label htmlFor="roofline-draft-length" className="mb-1 flex justify-between text-sm font-medium">
             <span>Draft length K</span>
             <span className="font-mono text-teal-600 dark:text-teal-400">{draftLength} positions</span>
           </label>
           <input
+            id="roofline-draft-length"
             aria-label="Draft length, tokens"
             type="range"
             min={1}

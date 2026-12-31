@@ -27,11 +27,12 @@ export function Acceptance() {
 
       {/* Control */}
       <div className="mb-5">
-        <label className="mb-1 flex justify-between text-sm font-medium">
+        <label htmlFor="acceptance-interpolation" className="mb-1 flex justify-between text-sm font-medium">
           <span>Draft&ndash;to&ndash;target interpolation</span>
           <span className="font-mono text-teal-600 dark:text-teal-400">{Math.round(weight * 100)}%</span>
         </label>
         <input
+          id="acceptance-interpolation"
           aria-label="Draft-to-target interpolation, percent"
           type="range"
           min={0}
